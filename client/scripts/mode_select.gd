@@ -36,13 +36,13 @@ const MODES := [
 		"image": "res://assets/ui/mode_cards/offline.png", "region": Rect2(0, 0, 1536, 1024)},
 	{"name": "OnlineFreeRaceButton", "title": "オンラインフリー対戦", "tag": "オンライン", "tag_color": Color(1.0, 0.8, 0.28),
 		"text": "ロビーでエントリーして、みんなと走ります。大会もあります。",
-		"image": "res://assets/ui/trainer_background.jpg", "region": Rect2(300, 150, 2940, 1100)},
+		"image": "res://assets/ui/mode_cards/online.png", "region": Rect2(0, 0, 1536, 1024)},
 	{"name": "FriendRaceButton", "title": "ともだち対戦", "tag": "オンライン", "tag_color": Color(1.0, 0.8, 0.28),
 		"text": "部屋を作って、ともだちと走ります。",
 		"image": "res://assets/ui/mode_cards/friend.png", "region": Rect2(0, 0, 1536, 1024)},
 	{"name": "PururinMakerButton", "title": "ぷるりん管理コーナー", "tag": "つくる", "tag_color": Color(1.0, 0.56, 0.74),
 		"text": "自分だけのぷるりんを作ります。部品も自分で足せます。",
-		"image": "res://assets/ui/trainer_background.jpg", "region": Rect2(1250, 1020, 1900, 790)},
+		"image": "res://assets/ui/mode_cards/manager.png", "region": Rect2(0, 0, 1536, 1024)},
 ]
 
 ## 最後に決めたモードへ、戻ってきたときのカーソルを戻す。
