@@ -1586,8 +1586,8 @@ func _is_preparing() -> bool:
 ## オンライン：準備が終わったら、画面ができたことを、サーバーに1回だけ知らせる
 ## （全員ぶんそろうと、スタートへ向かう時計が動き出す。準備の途中で知らせると、止まっているあいだにレースが始まる）。
 func _send_online_ready_when_prepared() -> void:
-	# 見せ方が ④（ゲートに並ぶ）まで進んでから知らせる（①〜③ を、全員が見終わるように）。
-	if _online_ready_sent or _is_preparing() or (_is_showing_pre_race() and not bool(_pre_race_show.call("is_at_lineup"))):
+	# 見せ方の ④（ゲートに並ぶ）のカメラが回り終わってから知らせる（見せ方を最後まで見て、後ろからの画面でノッチを選ぶ時間が残るように）。
+	if _online_ready_sent or _is_preparing() or (_is_showing_pre_race() and not bool(_pre_race_show.call("is_lineup_done"))):
 		return
 	_online_ready_sent = true
 	_online_client.send(OnlineProtocol.READY)
