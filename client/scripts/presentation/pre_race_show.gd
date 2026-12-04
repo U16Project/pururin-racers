@@ -259,9 +259,15 @@ func is_in_paddock() -> bool:
 	return _stage == STAGE_PADDOCK
 
 
-## ④ まで進んだか（オンラインでは、ここまで来てから、サーバーに準備ができたと知らせる）。
+## ④ まで進んだか。
 func is_at_lineup() -> bool:
 	return _stage >= STAGE_LINEUP
+
+
+## ④ のカメラが回り終わって、あとは終わってよいかを待つだけか（オンラインでは、ここまで来てから、サーバーに準備ができたと知らせる。
+## 全員そろってから、全員が同時に後ろからの画面へ替わり、オフラインと同じく、入場の待ち → カウントダウンへ進む）。
+func is_lineup_done() -> bool:
+	return _stage == STAGE_DONE or (_stage == STAGE_LINEUP and _stage_time >= LINEUP_MIN_S and _sweep_time >= gate_in_seconds())
 
 
 ## 飛ばす：レース場の画面なら、パドックへ。それより後なら、並んだ所へ進む（最短の秒数も待たない。準備が終わっていれば、すぐ終わる）。
