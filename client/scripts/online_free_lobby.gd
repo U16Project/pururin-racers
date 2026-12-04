@@ -1911,8 +1911,22 @@ func ask(text: String, yes_text: String, on_yes: Callable, no_text: String, on_n
 	_confirm_no_action = on_no
 	_confirm_alt.visible = false
 	_confirm_dialog.visible = true
+	_link_confirm_buttons()
 	_sync_windows()
 	_confirm_no.grab_focus()
+
+
+## 確かめの窓のボタン：左右で隣のボタンへ、端と上下では動かない（窓の後ろのカードへ、カーソルが飛ばないように）。
+func _link_confirm_buttons() -> void:
+	var row: Array = [_confirm_alt, _confirm_yes, _confirm_no].filter(func(button: Button) -> bool: return button.visible)
+	for index in row.size():
+		var button: Button = row[index]
+		button.focus_neighbor_left = button.get_path_to(row[maxi(index - 1, 0)])
+		button.focus_neighbor_right = button.get_path_to(row[mini(index + 1, row.size() - 1)])
+		button.focus_neighbor_top = button.get_path_to(button)
+		button.focus_neighbor_bottom = button.get_path_to(button)
+		button.focus_previous = button.get_path_to(row[maxi(index - 1, 0)])
+		button.focus_next = button.get_path_to(row[mini(index + 1, row.size() - 1)])
 
 
 ## つながらなかった・切れたとき：つなぎ直すか、ゲームモード選択へ戻るかを聞く。
@@ -1923,6 +1937,7 @@ func _ask_reconnect(text: String) -> void:
 		_confirm_alt.text = "標準のサーバーにつなぐ"
 		_confirm_alt_action = use_default_server
 		_confirm_alt.visible = true
+		_link_confirm_buttons()
 
 
 ## 標準のサーバーに切り替えて、つなぎ直す（選びも保存する。自分で指定したURLは、そのまま覚えておく）。
