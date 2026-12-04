@@ -22,6 +22,8 @@ const OwnedPururins := preload("res://scripts/config/owned_pururins.gd")
 const LocalServer := preload("res://scripts/online/local_server.gd")
 const RaceHud := preload("res://scripts/presentation/race_hud.gd")
 const PururinStatsMath := preload("res://scripts/pururin_stats_math.gd")
+## カードの絵の縮み方（大きさ・秒数）は、モード選択のカードと同じ値を使う。
+const ModeSelect := preload("res://scripts/mode_select.gd")
 
 const MODE_SELECT_SCENE_PATH := "res://scenes/mode_select.tscn"
 ## ルームの今のようすの色（カードの下の帯・ルームの画面の帯）。空き＝緑、呼び出し中＝黄、レース中＝橙。
@@ -789,6 +791,12 @@ func _refresh_cards() -> void:
 			card.unique_name_in_owner = false
 			card.pressed.connect(open_room.bind(room_id))
 			UIAudio.bind_button_sound(card, "confirmation")
+			var image := card.get_node("Image/Texture") as TextureRect
+			image.scale = Vector2.ONE * ModeSelect.IMAGE_REST_SCALE
+			image.pivot_offset = image.size * 0.5
+			image.resized.connect(func() -> void: image.pivot_offset = image.size * 0.5)
+			for change: Signal in [card.focus_entered, card.focus_exited, card.mouse_entered, card.mouse_exited]:
+				change.connect(_refresh_card_image.bind(card, image))
 			_room_grid.add_child(card)
 			_cards[room_id] = card
 		_room_grid.move_child(card, index)
@@ -797,6 +805,19 @@ func _refresh_cards() -> void:
 		fill_card(card, room, entry_for(room_id))
 	if lost_focus:
 		_focus_lobby()
+
+
+## カーソル（またはマウス）が合っているカードは、拡大しておいた絵を縮めて全体を見せる。離れたら元へ戻す（モード選択のカードと同じ）。
+func _refresh_card_image(card: Button, image: Control) -> void:
+	var active := card.has_focus() or card.is_hovered()
+	if bool(card.get_meta("image_active", false)) == active or not card.is_inside_tree():
+		return
+	card.set_meta("image_active", active)
+	if card.has_meta("image_tween"):
+		(card.get_meta("image_tween") as Tween).kill()
+	var tween := card.create_tween()
+	card.set_meta("image_tween", tween)
+	tween.tween_property(image, "scale", Vector2.ONE * (1.0 if active else ModeSelect.IMAGE_REST_SCALE), ModeSelect.IMAGE_SHRINK_S).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 
 ## カードに、ルームのようすを入れる。
