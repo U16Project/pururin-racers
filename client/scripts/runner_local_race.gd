@@ -538,6 +538,11 @@ func get_rear_assist_air_factor() -> float:
 
 ## サーバーから届いた状態を、この走者に入れる（映すだけの走者用）。
 func apply_online_state(state: Dictionary) -> void:
+	_apply_received_state(state)
+
+
+## オンラインとVTRで、表示に使う項目の入れ方をそろえる。
+func _apply_received_state(state: Dictionary) -> void:
 	_net_progress = float(state["progress"])
 	_net_offset = float(state["offset"])
 	_net_speed_mps = float(state["actual_speed"]) / 3.6
@@ -567,6 +572,32 @@ func apply_online_state(state: Dictionary) -> void:
 	_finished = bool(state["finished"])
 	_finish_order = int(state["finish_order"])
 	_finish_time = float(state["finish_time"])
+
+
+## VTR専用。追従補正も外挿もせず、補間済みの位置へ直接置く。
+## 見た目の時間もVTRの時計からだけ受け取る。
+func apply_replay_state(state: Dictionary, active: bool, delta: float) -> void:
+	_apply_received_state(state)
+	_race_active = active
+	_race_progress = float(state["progress"])
+	_offset = float(state["offset"])
+	var pose := CourseBuilder.route_pose(_path.curve, _race_route, _race_progress, LocalRaceMath.lap_length_m())
+	_distance = fposmod(float(pose["mainline_distance"]), _path.curve.get_baked_length())
+	_apply_pose()
+	if presentation_enabled:
+		_update_contact_visual(delta)
+		_update_expression(delta)
+		_update_action(delta)
+		if _find_body() != null:
+			_body.call("advance_motion", delta)
+
+
+## とぶ前の位置を、体の傾きや表情の待ち時間に持ち越さない。
+func reset_replay_presentation() -> void:
+	_body = null
+	_has_previous_pose = false
+	_expression_seconds = 0.0
+	_contact_level = 0.0
 
 
 ## 映すだけの走者を、届いた位置へ、なめらかに動かす。

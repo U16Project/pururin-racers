@@ -130,20 +130,16 @@ func test_mode_select_offers_offline_play_and_friend_race() -> void:
 	assert_false(online.disabled)
 	assert_eq((friend.find_child("Title", true, false) as Label).text, "ともだち対戦")
 	assert_false(friend.disabled)
-	# 3列×2段：上の段は ストーリー・チュートリアル（準備中）・オフライン、下の段は オンライン・ともだち・作成コーナー。
+	# 3列×3段。3段目の左にVTR観戦を置く。
 	var story := screen.find_child("StoryButton", true, false) as Button
 	var tutorial := screen.find_child("TutorialButton", true, false) as Button
-	assert_eq(screen.get_node("Cards").get_children().map(func(card: Node) -> String: return str(card.name)), ["StoryButton", "TutorialButton", "OfflineFreeRaceButton", "OnlineFreeRaceButton", "FriendRaceButton", "PururinMakerButton"])
+	assert_eq(screen.find_child("Cards", true, false).get_children().map(func(card: Node) -> String: return str(card.name)), ["StoryButton", "TutorialButton", "OfflineFreeRaceButton", "OnlineFreeRaceButton", "FriendRaceButton", "PururinMakerButton", "VTRWatchButton"])
 	assert_eq(offline.get_node(offline.focus_neighbor_left), tutorial)
 	assert_eq(story.get_node(story.focus_neighbor_bottom), online)
-	assert_eq(friend.get_node(friend.focus_neighbor_bottom), screen.find_child("QuitButton", true, false))
+	assert_eq(friend.get_node(friend.focus_neighbor_bottom), friend)
 	assert_eq((story.find_child("Tag", true, false).find_child("Text", true, false) as Label).text, "準備中")
-	# 「ゲームを終了」は、すぐには終わらず、確かめの窓（はじめのカーソルは「やめる」）。B で閉じる。
-	(screen.find_child("QuitButton", true, false) as Button).pressed.emit()
-	assert_true((screen.find_child("QuitDialog", true, false) as Control).visible)
-	assert_eq(get_viewport().gui_get_focus_owner(), screen.find_child("QuitNo", true, false))
-	screen._unhandled_input(_pad_button(JOY_BUTTON_B))
-	assert_false((screen.find_child("QuitDialog", true, false) as Control).visible)
+	assert_null(screen.find_child("QuitButton", true, false))
+	assert_null(screen.find_child("QuitDialog", true, false))
 	offline.grab_focus()
 	assert_eq(screen.get("RACE_SELECT_SCENE_PATH"), "res://scenes/race_select.tscn")
 	assert_eq(screen.get("MENU_SCENE_PATH"), "res://scenes/options.tscn")
@@ -152,16 +148,73 @@ func test_mode_select_offers_offline_play_and_friend_race() -> void:
 	screen.free()
 
 
+func test_mode_cards_peek_scroll_and_return_at_different_heights() -> void:
+	var screen := ModeSelectScene.instantiate()
+	screen.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	add_child(screen)
+	var view: ScrollContainer = screen.find_child("CardsView", true, false)
+	var vtr: Button = screen.find_child("VTRWatchButton", true, false)
+	var online: Button = screen.find_child("OnlineFreeRaceButton", true, false)
+	assert_eq(vtr.find_valid_focus_neighbor(SIDE_TOP), online)
+	assert_eq(online.find_valid_focus_neighbor(SIDE_BOTTOM), vtr)
+	assert_eq(vtr.find_valid_focus_neighbor(SIDE_RIGHT), vtr)
+	assert_eq(view.vertical_scroll_mode, ScrollContainer.SCROLL_MODE_SHOW_NEVER)
+	assert_eq((screen.find_child("BottomShade", true, false) as Control).mouse_filter, Control.MOUSE_FILTER_IGNORE)
+	assert_eq((screen.find_child("BackButton", true, false) as Control).get_parent().get_parent().name, &"RightRow")
+	for height in [648.0, 800.0]:
+		screen.size = Vector2(1152.0, height)
+		screen._resize_cards()
+		online.grab_focus()
+		await wait_seconds(0.3)
+		var peek: float = screen.size.y - vtr.position.y - view.position.y - 10.0
+		assert_almost_eq(vtr.size.y, 212.0 + (height - 648.0) / 2.0, 1.0)
+		assert_almost_eq(peek, 96.0, 2.0, "3段目の上が約100見える")
+		vtr.grab_focus()
+		await wait_seconds(0.3)
+		assert_gt(view.scroll_vertical, 0)
+		assert_lte(vtr.get_global_rect().end.y, screen.get_global_rect().end.y, "3段目が全部入る")
+		online.grab_focus()
+		await wait_seconds(0.3)
+		assert_eq(view.scroll_vertical, 0)
+	vtr.pressed.emit()
+	assert_true((screen.find_child("PreparingDialog", true, false) as Control).visible)
+	screen.close_preparing_dialog()
+	assert_eq(get_viewport().gui_get_focus_owner(), vtr)
+	screen.free()
+
+
 func test_options_screen_holds_quality_window_and_guide_between_profile_and_modes() -> void:
 	var screen := OptionsScene.instantiate()
 	add_child(screen)
-	for name in ["QualityButton", "ScreenModeSelector", "ControlGuideButton", "NextButton", "BackButton"]:
+	for name in ["QualityButton", "ScreenModeSelector", "ControlGuideButton", "NextButton", "BackButton", "QuitButton"]:
 		assert_not_null(screen.find_child(name, true, false), name)
-	for name in ["OfflineFreeRaceButton", "FriendRaceButton", "CameraExplorationButton", "QuitButton"]:
+	for name in ["OfflineFreeRaceButton", "FriendRaceButton", "CameraExplorationButton"]:
 		assert_null(screen.find_child(name, true, false), name)
 	assert_eq(screen.get("MODE_SELECT_SCENE_PATH"), "res://scenes/mode_select.tscn")
 	assert_eq(screen.get("MENU_SCENE_PATH"), "res://scenes/trainer_profile.tscn")
 	assert_eq((screen.find_child("NextButton", true, false) as Button).text, "次へ（ゲームモード選択）")
+	await wait_process_frames(3)
+	var columns: Control = screen.find_child("Columns", true, false)
+	var left: Control = screen.find_child("MenuColumn", true, false)
+	var panel: Control = screen.find_child("Panel", true, false)
+	# 左右の列は同じ幅で、右の板の中身が入る最小の幅。
+	assert_almost_eq(left.size.x, panel.size.x, 1.0)
+	assert_almost_eq(panel.size.x, panel.get_combined_minimum_size().x, 1.0)
+	assert_almost_eq(panel.position.x - left.size.x, 24.0, 1.0)
+	assert_almost_eq(left.position.y, panel.position.y, 1.0)
+	assert_almost_eq(columns.get_global_rect().get_center().x, screen.get_global_rect().get_center().x, 1.0)
+	# 「ゲームを終了」は、すぐには終わらず、確かめの窓（はじめのカーソルは「やめる」）。B で閉じる。
+	(screen.find_child("QuitButton", true, false) as Button).pressed.emit()
+	assert_true((screen.find_child("QuitDialog", true, false) as Control).visible)
+	assert_eq(get_viewport().gui_get_focus_owner(), screen.find_child("QuitNo", true, false))
+	screen._unhandled_input(_pad_button(JOY_BUTTON_B))
+	assert_false((screen.find_child("QuitDialog", true, false) as Control).visible)
+	assert_eq(get_viewport().gui_get_focus_owner(), screen.find_child("QuitButton", true, false))
+	var quit: Control = screen.find_child("QuitButton", true, false)
+	var quality: Control = screen.find_child("QualityButton", true, false)
+	assert_eq(quit.find_valid_focus_neighbor(SIDE_TOP), screen.find_child("NextButton", true, false))
+	assert_eq(quality.find_valid_focus_neighbor(SIDE_LEFT), screen.find_child("NextButton", true, false))
+	assert_eq(quit.find_valid_focus_neighbor(SIDE_RIGHT), screen.find_child("ControlGuideButton", true, false))
 	# 「次へ」に START の目印があるので、Start で次へ進む。
 	var next := screen.find_child("NextButton", true, false) as Button
 	next.pressed.disconnect(screen.go_to_mode_select)
@@ -224,7 +277,7 @@ func test_quality_choice_is_shared_with_online_and_survives_reopening() -> void:
 	RaceSession.set_course_only(before)
 
 
-func test_quality_row_uses_direct_left_right_without_repeating_or_changing_window_mode() -> void:
+func test_quality_row_changes_on_right_and_returns_to_left_column_mode() -> void:
 	var before := RaceSession.is_course_only()
 	var screen := TitleInputProbe.new()
 	add_child(screen)
@@ -238,9 +291,9 @@ func test_quality_row_uses_direct_left_right_without_repeating_or_changing_windo
 	release.pressed = false
 	get_viewport().push_input(release)
 	get_viewport().push_input(_action("ui_left"))
-	assert_eq(RaceSession.is_course_only(), before)
+	assert_eq(RaceSession.is_course_only(), not before)
 	assert_true(screen.requested_steps.is_empty(), "画質操作で窓サイズは変わらない")
-	assert_eq(get_viewport().gui_get_focus_owner(), row)
+	assert_eq(get_viewport().gui_get_focus_owner(), screen.find_child("NextButton", true, false))
 	screen.free()
 	RaceSession.set_course_only(before)
 
@@ -283,10 +336,10 @@ func test_title_screen_mode_selector_shows_current_mode_and_is_reachable() -> vo
 	assert_eq(previous.text, "◀")
 	assert_eq(next.text, "▶")
 	var diagnostics := menu.get_node_or_null("Columns/MenuColumn/PadDiagnosticsButton")
-	# 並びは「次へ」→ 画質 → ウィンドウサイズ → 相手の自作部品 → 操作ガイド。
+	# 左の列から右の設定へ入り、右の板は上下で順に移る。
 	var quality: Control = menu.find_child("QualityButton", true, false)
 	var hide_remote_parts: Control = menu.find_child("HideRemoteParts", true, false)
-	assert_eq(quality.find_valid_focus_neighbor(SIDE_TOP), menu.find_child("NextButton", true, false))
+	assert_eq(quality.find_valid_focus_neighbor(SIDE_LEFT), menu.find_child("NextButton", true, false))
 	assert_eq(row.find_valid_focus_neighbor(SIDE_BOTTOM), hide_remote_parts)
 	assert_eq(hide_remote_parts.find_valid_focus_neighbor(SIDE_TOP), row)
 	assert_eq(hide_remote_parts.find_valid_focus_neighbor(SIDE_BOTTOM), guide_button)
@@ -300,8 +353,10 @@ func test_title_screen_mode_selector_shows_current_mode_and_is_reachable() -> vo
 	assert_eq(note.get_parent().get_parent(), quality_row.get_parent())
 	assert_eq(note.get_parent().get_index(), quality_row.get_index() + 1)
 	var value := quality_row.find_child("QualityLabel", true, false) as Control
-	assert_eq(note.horizontal_alignment, HORIZONTAL_ALIGNMENT_CENTER)
-	assert_almost_eq(note.get_global_rect().get_center().x, value.get_global_rect().get_center().x, 1.0)
+	# 説明は右寄せで、行の右の端（▶ の右）にそろう。
+	assert_eq(note.horizontal_alignment, HORIZONTAL_ALIGNMENT_RIGHT)
+	assert_almost_eq(note.get_global_rect().end.x, quality_row.get_global_rect().end.x, 1.0)
+	assert_not_null(value)
 	assert_eq(note.get_line_count(), 1)
 	var quality_card := quality_row.get_parent().get_parent()
 	assert_eq(quality_card.get_index() + 1, mode_card.get_index())
@@ -314,7 +369,7 @@ func test_title_screen_mode_selector_shows_current_mode_and_is_reachable() -> vo
 	menu.free()
 
 
-func test_screen_mode_row_cycles_directly_on_left_right_without_moving_focus() -> void:
+func test_screen_mode_row_cycles_on_right_and_moves_to_left_column() -> void:
 	var title := TitleInputProbe.new()
 	add_child(title)
 	var row := title.find_child("ScreenModeSelector", true, false) as Control
@@ -328,15 +383,15 @@ func test_screen_mode_row_cycles_directly_on_left_right_without_moving_focus() -
 	assert_eq(title.requested_steps, [1], "離したときは切り替えない")
 	get_viewport().push_input(_action("ui_right"))
 	get_viewport().push_input(_action("ui_left"))
-	assert_eq(title.requested_steps, [1, 1, -1])
-	assert_eq(get_viewport().gui_get_focus_owner(), row)
+	assert_eq(title.requested_steps, [1, 1])
+	assert_eq(get_viewport().gui_get_focus_owner(), title.find_child("QuitButton", true, false))
 	(title.find_child("ControlGuideButton", true, false) as Control).grab_focus()
 	get_viewport().push_input(_action("ui_left"))
-	assert_eq(title.requested_steps, [1, 1, -1], "別の項目では切り替えない")
+	assert_eq(title.requested_steps, [1, 1], "別の項目では切り替えない")
 	title.free()
 
 
-func test_screen_mode_row_accepts_corrected_pad_and_keyboard_left_right() -> void:
+func test_screen_mode_row_accepts_pad_right_and_keyboard_left() -> void:
 	var title := TitleInputProbe.new()
 	add_child(title)
 	var row := title.find_child("ScreenModeSelector", true, false) as Control
@@ -353,8 +408,8 @@ func test_screen_mode_row_accepts_corrected_pad_and_keyboard_left_right() -> voi
 	get_viewport().push_input(key)
 	key.echo = true
 	get_viewport().push_input(key)
-	assert_eq(title.requested_steps, [1, -1])
-	assert_eq(get_viewport().gui_get_focus_owner(), row)
+	assert_eq(title.requested_steps, [1])
+	assert_eq(get_viewport().gui_get_focus_owner(), title.find_child("QuitButton", true, false))
 	title.free()
 
 
@@ -365,7 +420,7 @@ func test_screen_mode_row_stick_motion_changes_once_until_returned_to_center() -
 	row.grab_focus()
 	for value in [0.8, 0.9, 1.0, 0.0, -0.8, -1.0, 0.0, 0.8]:
 		get_viewport().push_input(_trigger(JOY_AXIS_LEFT_X, value))
-	assert_eq(title.requested_steps, [1, -1, 1])
+	assert_eq(title.requested_steps, [1, 1])
 	assert_eq(get_viewport().gui_get_focus_owner(), row)
 	title.free()
 

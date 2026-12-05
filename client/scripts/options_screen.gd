@@ -12,13 +12,14 @@ const PartsSettings := preload("res://scripts/online/online_parts_settings.gd")
 const TrainerProfile := preload("res://scripts/config/trainer_profile.gd")
 const SCREEN_MODES := [DisplayServer.WINDOW_MODE_WINDOWED, DisplayServer.WINDOW_MODE_MAXIMIZED, DisplayServer.WINDOW_MODE_FULLSCREEN]
 const SCREEN_MODE_LABELS := ["通常ウィンドウ", "最大化", "全画面"]
-const PANEL_WIDTH := 620.0
 const PANEL_HEIGHT := 430.0
-## 「次へ」の下の余白と、オプションの行・操作ガイドのボタンの高さ（そろえる）。
-const NEXT_GAP := 16.0
+## 左右の列は同じ幅。右の板の中身が入る最小の幅に、左も合わせる。オプションの行と操作ガイドの高さはそろえる。
+const COLUMN_GAP := 24.0
 const ROW_HEIGHT := 46.0
 ## ◀ と ▶ の幅（36×2）と、値とのすき間（4×2）。
 const ARROWS_WIDTH := 80.0
+## ◀ 値 ▶ の値の字の大きさ。
+const VALUE_FONT_SIZE := 19
 ## 画質の説明の字の大きさ。
 const NOTE_FONT_SIZE := 14
 ## オプションの板と板のあいだ。
@@ -28,8 +29,15 @@ const PARTS_LABELS := ["表示する", "表示しない"]
 ## 操作ガイドのボタンに出す、ゲームパッドの絵（Phosphor Icons。白い絵を、ボタンの字と同じ色にして出す）。
 const PAD_ICON_PATH := "res://assets/ui/icon_gamepad.svg"
 const PAD_ICON_SIZE := 30.0
-const BUTTON_HEIGHT := 68.0
+## 「次へ」の高さと字の大きさ（1行）。
+const BUTTON_HEIGHT := 64.0
+const NEXT_FONT_SIZE := 22
+## 「ゲームを終了」の高さと字の大きさ。
+const QUIT_HEIGHT := 58.0
+const QUIT_FONT_SIZE := 18
 
+var _quit_button: Button
+var _quit_dialog: Control
 var _guide_button: Button
 var _next_button: Button
 var _back_button: Button
@@ -39,47 +47,61 @@ var _change_hint: Label
 var _screen_mode_label: Label
 var _screen_mode_index := -1
 var _screen_mode_row: HBoxContainer
-var _screen_direction_down := {"ui_left": false, "ui_right": false}
+var _screen_direction_down := {"ui_right": false}
 var _quality_button: HBoxContainer
 var _quality_label: Label
 var _quality_note: Label
 var _parts_label: Label
-## ◀ 値 ▶ の幅。画質の説明（長いほう）が1行で入る幅に合わせる。説明はこの幅の中央に置く。
+## ◀ 値 ▶ の幅。いちばん長い値（通常ウィンドウ）が入る幅に合わせる。画質の説明は、板の右寄せで1行に入れる。
 var _selector_width := 0.0
 ## 画質の説明。軽量＝観客席・町・遠くの景色と、太陽の影を出さない（コースと柵だけ）。
 const QUALITY_NOTE_STANDARD := "観客席・町並み・影まで、すべて表示。"
 const QUALITY_NOTE_LIGHT := "コースと柵だけ、影なし。ノートPCなどで重いときに。"
-var _quality_direction_down := {"ui_left": false, "ui_right": false}
+var _quality_direction_down := {"ui_right": false}
 
 
 func _ready() -> void:
-	_selector_width = _note_width()
+	_selector_width = _value_width()
 	MenuStyle.background(self, BACKGROUND_IMAGE_PATH)
 	MenuStyle.top_bar(self, "オプション設定", TrainerProfile.trainer_name())
+	var layout := HBoxContainer.new()
+	layout.name = "Columns"
+	layout.set_anchors_preset(Control.PRESET_CENTER)
+	layout.offset_top = -PANEL_HEIGHT * 0.5
+	layout.offset_bottom = PANEL_HEIGHT * 0.5
+	layout.add_theme_constant_override("separation", int(COLUMN_GAP))
+	add_child(layout)
+	var left := VBoxContainer.new()
+	left.name = "MenuColumn"
+	left.add_theme_constant_override("separation", 16)
+	layout.add_child(left)
 	var panel := PanelContainer.new()
 	panel.name = "Panel"
 	panel.add_theme_stylebox_override("panel", MenuStyle.panel_box(28.0, 22.0))
-	panel.set_anchors_preset(Control.PRESET_CENTER)
-	panel.offset_left = -PANEL_WIDTH * 0.5
-	panel.offset_right = PANEL_WIDTH * 0.5
-	panel.offset_top = -PANEL_HEIGHT * 0.5
-	panel.offset_bottom = PANEL_HEIGHT * 0.5
-	add_child(panel)
+	layout.add_child(panel)
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 14)
 	panel.add_child(column)
 	# 1. いちばんよく押す「次へ」を、いちばん上に。
-	_next_button = MenuStyle.pill_button("次へ（ゲームモード選択）", "primary", 26)
+	_next_button = MenuStyle.pill_button("次へ（ゲームモード選択）", "primary", NEXT_FONT_SIZE)
 	_next_button.name = "NextButton"
 	_next_button.custom_minimum_size = Vector2(0.0, BUTTON_HEIGHT)
 	_next_button.pressed.connect(go_to_mode_select)
 	UIAudio.bind_button_sound(_next_button, "confirmation")
 	MenuStyle.add_mark(_next_button, "START")
-	column.add_child(_next_button)
+	left.add_child(_next_button)
+	var quit_button := MenuStyle.button("ゲームを終了", QUIT_FONT_SIZE, MenuStyle.COLOR_BUTTON_QUIET)
+	quit_button.name = "QuitButton"
+	quit_button.add_theme_stylebox_override("normal", MenuStyle.box(MenuStyle.COLOR_BUTTON_QUIET, 14, 16.0, 2.0))
+	quit_button.add_theme_stylebox_override("hover", MenuStyle.box(MenuStyle.COLOR_BUTTON_QUIET.lightened(0.12), 14, 16.0, 2.0))
+	quit_button.add_theme_stylebox_override("focus", MenuStyle.focus_box(14))
+	quit_button.custom_minimum_size.y = QUIT_HEIGHT
+	quit_button.pressed.connect(open_quit_dialog)
+	UIAudio.bind_button_sound(quit_button, "confirmation")
+	left.add_child(quit_button)
+	_quit_button = quit_button
+
 	# 2. この画面の主役：オプション（画質・ウィンドウサイズ）。
-	var gap := Control.new()
-	gap.custom_minimum_size = Vector2(0.0, NEXT_GAP)
-	column.add_child(gap)
 	column.add_child(MenuStyle.section_title("オプション", 17))
 	# 3つのオプションは、1行ずつ同じ形の板に乗せる（左に名前、右に「◀ 値 ▶」）。
 	var options := VBoxContainer.new()
@@ -126,8 +148,8 @@ func _ready() -> void:
 	_change_hint.visible = false
 	guide.add_child(_change_hint)
 	_next_button.focus_neighbor_top = _next_button.get_path_to(_next_button)
-	_next_button.focus_neighbor_bottom = _next_button.get_path_to(_quality_button)
-	_quality_button.focus_neighbor_top = _quality_button.get_path_to(_next_button)
+	_next_button.focus_neighbor_bottom = _next_button.get_path_to(_quit_button)
+	_quality_button.focus_neighbor_top = _quality_button.get_path_to(_quality_button)
 	_quality_button.focus_neighbor_bottom = _quality_button.get_path_to(_screen_mode_row)
 	_screen_mode_row.focus_neighbor_top = _screen_mode_row.get_path_to(_quality_button)
 	_screen_mode_row.focus_neighbor_bottom = _screen_mode_row.get_path_to(parts_row)
@@ -138,6 +160,21 @@ func _ready() -> void:
 	# オプションの行にいるときだけ、下の帯に「←→ 変える」を出す。
 	get_viewport().gui_focus_changed.connect(func(control: Control) -> void:
 		_change_hint.visible = control in [_quality_button, _screen_mode_row, parts_row])
+	_quit_button.focus_neighbor_top = _quit_button.get_path_to(_next_button)
+	_quit_button.focus_neighbor_bottom = _quit_button.get_path_to(_quit_button)
+	for button: Control in [_next_button, _quit_button]:
+		button.focus_neighbor_left = button.get_path_to(button)
+		button.focus_neighbor_right = button.get_path_to(_quality_button if button == _next_button else _guide_button)
+	for row: Control in [_quality_button, _screen_mode_row, parts_row, _guide_button]:
+		row.focus_neighbor_left = row.get_path_to(_next_button if row == _quality_button else _quit_button)
+		row.focus_neighbor_right = row.get_path_to(row)
+	var column_width := maxf(left.get_combined_minimum_size().x, panel.get_combined_minimum_size().x)
+	left.custom_minimum_size.x = column_width
+	panel.custom_minimum_size.x = column_width
+	var width := column_width * 2.0 + COLUMN_GAP
+	layout.offset_left = -width * 0.5
+	layout.offset_right = width * 0.5
+	_build_quit_dialog()
 	_next_button.grab_focus()
 
 
@@ -155,7 +192,7 @@ func _update_quality_text() -> void:
 func _quality_input(event: InputEvent) -> void:
 	if not _quality_button.has_focus():
 		return
-	for action in ["ui_left", "ui_right"]:
+	for action in ["ui_right"]:
 		if event.is_action(action):
 			var down := event.is_action_pressed(action, true, true)
 			if down and not _quality_direction_down[action] and not event.is_echo():
@@ -173,14 +210,14 @@ func _build_quality_selector(column: VBoxContainer) -> void:
 	row.custom_minimum_size = Vector2(364, ROW_HEIGHT)
 	row.add_theme_constant_override("separation", 4)
 	row.gui_input.connect(_quality_input)
-	row.focus_exited.connect(func(): _quality_direction_down = {"ui_left": false, "ui_right": false})
+	row.focus_exited.connect(func(): _quality_direction_down = {"ui_right": false})
 	# 画質の板には、行の下に、今の画質で何が変わるか（いつ選ぶとよいか）を小さく入れる。
 	var card := _option_card(column, row)
 	var inside := VBoxContainer.new()
 	inside.add_theme_constant_override("separation", 0)
 	card.add_child(inside)
 	inside.add_child(row)
-	# 説明は、値（標準・軽量）の真下に、中央そろえで置く。
+	# 説明は、値（標準・軽量）の下に、右寄せで置く。
 	var note_line := HBoxContainer.new()
 	note_line.name = "QualityNoteLine"
 	note_line.add_theme_constant_override("separation", 4)
@@ -190,8 +227,7 @@ func _build_quality_selector(column: VBoxContainer) -> void:
 	note_line.add_child(under_caption)
 	_quality_note = MenuStyle.label("", NOTE_FONT_SIZE, MenuStyle.COLOR_DIM)
 	_quality_note.name = "QualityNote"
-	_quality_note.custom_minimum_size.x = _selector_width
-	_quality_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_quality_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	note_line.add_child(_quality_note)
 	var bottom_gap := Control.new()
 	bottom_gap.custom_minimum_size.y = 8.0
@@ -202,7 +238,7 @@ func _build_quality_selector(column: VBoxContainer) -> void:
 	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(caption)
 	row.add_child(_screen_mode_button("◀", "PreviousQualityButton", -1, true))
-	_quality_label = MenuStyle.bold_label("", 19)
+	_quality_label = MenuStyle.bold_label("", VALUE_FONT_SIZE)
 	_quality_label.name = "QualityLabel"
 	_quality_label.custom_minimum_size.x = _selector_width - ARROWS_WIDTH
 	_quality_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -238,6 +274,14 @@ func _on_control_guide_closed() -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	var viewport := get_viewport()
+	if _quit_dialog.visible:
+		if event.is_action_pressed("ui_cancel") or RaceControllerInput.is_cancel_pressed(event):
+			UIAudio.play_back()
+			close_quit_dialog()
+		elif RaceControllerInput.is_accept_pressed(event):
+			RaceControllerInput.activate_focused_control(viewport)
+		viewport.set_input_as_handled()
+		return
 	if is_instance_valid(_guide_overlay):
 		if RaceControllerInput.is_accept_pressed(event) and RaceControllerInput.activate_focused_control(viewport):
 			viewport.set_input_as_handled()
@@ -261,7 +305,7 @@ func _build_screen_mode_selector(menu: VBoxContainer) -> void:
 	row.focus_mode = Control.FOCUS_ALL
 	row.custom_minimum_size = Vector2(364.0, ROW_HEIGHT)
 	row.gui_input.connect(_screen_mode_gui_input)
-	row.focus_exited.connect(func(): _screen_direction_down = {"ui_left": false, "ui_right": false})
+	row.focus_exited.connect(func(): _screen_direction_down = {"ui_right": false})
 	row.add_theme_constant_override("separation", 4)
 	_option_card(menu, row).add_child(row)
 	var caption := MenuStyle.label("ウィンドウサイズ", 17, MenuStyle.COLOR_TEXT)
@@ -314,13 +358,13 @@ func _screen_mode_button(text: String, node_name: String, direction: int, qualit
 func _screen_mode_gui_input(event: InputEvent) -> void:
 	if not _screen_mode_row.has_focus():
 		return
-	for action in ["ui_left", "ui_right"]:
+	for action in ["ui_right"]:
 		if not event.is_action(action):
 			continue
 		var down := event.is_action_pressed(action, true, true)
 		if down and not _screen_direction_down[action] and not event.is_echo():
 			var previous := _screen_mode_index
-			_cycle_screen_mode(-1 if action == "ui_left" else 1)
+			_cycle_screen_mode(1)
 			var sound_key := screen_mode_sound_key(event is InputEventJoypadButton or event is InputEventJoypadMotion, _screen_mode_index != previous)
 			if sound_key == "selection_cycle":
 				UIAudio.play_selection_cycle()
@@ -341,17 +385,14 @@ func _sync_screen_mode() -> void:
 		_screen_mode_index = index
 		_screen_mode_label.text = SCREEN_MODE_LABELS[index]
 
-
 static func screen_mode_index(mode: int) -> int:
 	if mode == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN:
 		return 2
 	var index := SCREEN_MODES.find(mode)
 	return maxi(index, 0)
 
-
 static func screen_mode_sound_key(is_gamepad: bool, changed: bool) -> String:
 	return "selection_cycle" if is_gamepad and changed else ""
-
 
 static func cycled_screen_mode(mode: int, direction: int) -> int:
 	return SCREEN_MODES[posmod(screen_mode_index(mode) + direction, SCREEN_MODES.size())]
@@ -360,7 +401,6 @@ static func cycled_screen_mode(mode: int, direction: int) -> int:
 func _cycle_screen_mode(direction: int) -> void:
 	DisplayServer.window_set_mode(cycled_screen_mode(DisplayServer.window_get_mode(), direction))
 	_sync_screen_mode()
-
 
 
 # オプション1つぶんの板。カーソルが乗ると、板そのものが黄色い枠に変わる。
@@ -382,7 +422,6 @@ func _option_card(parent: Control, focus_owner: Control) -> PanelContainer:
 	parent.add_child(card)
 	return card
 
-
 # 相手の自作部品：ほかの2つと同じ「◀ 値 ▶」の行。←→ で切り替わる。
 func _build_parts_selector(parent: Control) -> HBoxContainer:
 	var row := HBoxContainer.new()
@@ -397,7 +436,7 @@ func _build_parts_selector(parent: Control) -> HBoxContainer:
 	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(caption)
 	row.add_child(_screen_mode_button("◀", "PreviousPartsButton", -1, false, flip_hide_remote_parts))
-	_parts_label = MenuStyle.bold_label("", 19)
+	_parts_label = MenuStyle.bold_label("", VALUE_FONT_SIZE)
 	_parts_label.name = "PartsLabel"
 	_parts_label.custom_minimum_size.x = _selector_width - ARROWS_WIDTH
 	_parts_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -407,7 +446,7 @@ func _build_parts_selector(parent: Control) -> HBoxContainer:
 	row.add_child(_screen_mode_button("▶", "NextPartsButton", 1, false, flip_hide_remote_parts))
 	_update_parts_text()
 	row.gui_input.connect(func(event: InputEvent) -> void:
-		for action in ["ui_left", "ui_right"]:
+		for action in ["ui_right"]:
 			if event.is_action_pressed(action, false, true):
 				flip_hide_remote_parts()
 				UIAudio.play_selection_cycle()
@@ -424,11 +463,74 @@ func _update_parts_text() -> void:
 	_parts_label.text = PARTS_LABELS[int(PartsSettings.hidden())]
 
 
-func _note_width() -> float:
-	var probe := MenuStyle.label("", NOTE_FONT_SIZE, MenuStyle.COLOR_DIM)
-	var font := probe.get_theme_font("font")
+func _value_width() -> float:
+	var font := MenuStyle.bold_font()
 	var widest := 0.0
-	for text in [QUALITY_NOTE_STANDARD, QUALITY_NOTE_LIGHT]:
-		widest = maxf(widest, font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, NOTE_FONT_SIZE).x)
-	probe.free()
-	return ceilf(widest) + 8.0
+	for text in ["標準", "軽量"] + SCREEN_MODE_LABELS + PARTS_LABELS:
+		widest = maxf(widest, font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, VALUE_FONT_SIZE).x)
+	return ceilf(widest) + 16.0 + ARROWS_WIDTH
+
+## 「ゲームを終了」の確かめの窓（終了する・やめる。うっかり押しても終わらないよう、はじめのカーソルは「やめる」）。
+func _build_quit_dialog() -> void:
+	_quit_dialog = _dialog("QuitDialog")
+	var column := _dialog_column(_quit_dialog, "ゲームを終了しますか？")
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 16)
+	column.add_child(row)
+	var yes := MenuStyle.pill_button("終了する", "quiet", 19)
+	yes.name = "QuitYes"
+	yes.custom_minimum_size = Vector2(180.0, 46.0)
+	yes.pressed.connect(func() -> void: get_tree().quit())
+	row.add_child(yes)
+	var no := MenuStyle.pill_button("やめる", "primary", 19)
+	no.name = "QuitNo"
+	no.custom_minimum_size = Vector2(180.0, 46.0)
+	no.pressed.connect(close_quit_dialog)
+	UIAudio.bind_button_sound(no, "back")
+	MenuStyle.add_mark(no, "B", 24.0)
+	row.add_child(no)
+	for button: Button in [yes, no]:
+		button.focus_neighbor_top = button.get_path_to(button)
+		button.focus_neighbor_bottom = button.get_path_to(button)
+	yes.focus_neighbor_left = yes.get_path_to(yes)
+	yes.focus_neighbor_right = yes.get_path_to(no)
+	no.focus_neighbor_left = no.get_path_to(yes)
+	no.focus_neighbor_right = no.get_path_to(no)
+
+## 画面をおおう暗い幕（窓を出している間、後ろを押せなくする）。
+func _dialog(dialog_name: String) -> Control:
+	var shade := ColorRect.new()
+	shade.name = dialog_name
+	shade.color = Color(0.0, 0.0, 0.0, 0.6)
+	shade.set_anchors_preset(Control.PRESET_FULL_RECT)
+	shade.mouse_filter = Control.MOUSE_FILTER_STOP
+	shade.visible = false
+	add_child(shade)
+	return shade
+
+## 幕の真ん中の窓。文を入れ、その下にボタンを足せる縦の並びを返す。
+func _dialog_column(dialog: Control, message: String) -> VBoxContainer:
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	dialog.add_child(center)
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", MenuStyle.panel_box(30.0, 22.0))
+	center.add_child(panel)
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 20)
+	panel.add_child(column)
+	var label := MenuStyle.bold_label(message, 22)
+	label.name = "Message"
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(label)
+	return column
+
+
+func open_quit_dialog() -> void:
+	_quit_dialog.visible = true
+	(_quit_dialog.find_child("QuitNo", true, false) as Button).grab_focus()
+
+
+func close_quit_dialog() -> void:
+	_quit_dialog.visible = false
+	_quit_button.grab_focus()
