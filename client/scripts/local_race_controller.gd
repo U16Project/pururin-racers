@@ -1,5 +1,8 @@
 extends Node3D
 
+const ReplayTape := preload("res://scripts/replay/replay_tape.gd")
+const ReplayConfig := preload("res://scripts/replay/replay_config.gd")
+const ReplayCelebration := preload("res://scripts/replay/replay_celebration.gd")
 const GoalVisual := preload("res://scripts/presentation/goal_visual.gd")
 const CourseMarkers := preload("res://scripts/presentation/course_markers.gd")
 const RaceVenue := preload("res://scripts/presentation/race_venue.gd")
@@ -91,6 +94,16 @@ const FINAL_STRETCH_FADE_OUT_S := 10.0
 ## オンラインの「みんなの準備を待っています…」の文（数字と START! は、_start_countdown_view が出す）。
 @onready var _countdown_label: Label = %CountdownLabel
 ## スタート前のカウントダウン（3・2・1・START!）と、スタートのノッチの案内。
+var _replay := false
+var _replay_tape: RefCounted
+var _replay_clock := 0.0
+var _replay_playing := true
+var _replay_recording := false
+var _replay_path := ""
+var _replay_button: Button
+var _replay_label: Label
+var _replay_celebration := ReplayCelebration.new()
+
 var _start_countdown_view: Control
 ## スタートのノッチを選ぶ案内（カウントダウンの前まで）。
 var _start_notch_hint: Control
@@ -229,6 +242,15 @@ var _hud_label_right: Label
 
 
 func _ready() -> void:
+	_replay = RaceSession.is_replay()
+	if _replay:
+		var problem := ReplayTape.validate(RaceSession.replay_data)
+		if not problem.is_empty():
+			_replay_error(problem)
+			return
+		if RaceSession.replay_data["header"]["course"] != CourseBuilder.load_layout():
+			_replay_error("この版では見られません（コースが違います）")
+			return
 	_camera.set("input_allowed", _camera_input_allowed)
 	_camera.connect("follow_step_requested", _follow_rank_neighbor)
 	_camera.connect("return_player_requested", func() -> void: _follow_runner(_player))
@@ -314,7 +336,7 @@ func _ready() -> void:
 		set_process(false)
 		return
 	LocalRaceMath.apply_course_to_path(_track)
-	_race_distance_m = RaceSession.selected_distance_m()
+	_race_distance_m = float(RaceSession.replay_data["header"]["distance_m"]) if _replay else RaceSession.selected_distance_m()
 	_race_route = CourseBuilder.route_for_distance(
 		CourseBuilder.load_layout(), _race_distance_m
 	)
@@ -330,7 +352,7 @@ func _ready() -> void:
 		set_process(false)
 		return
 	# ユーザーのぷるりんが選ばれていないときは、別の個体で走らせず、止める。
-	var start_problem := RaceSession.race_start_problem()
+	var start_problem := "" if _replay else RaceSession.race_start_problem()
 	if not start_problem.is_empty():
 		_hud_label.text = "レース選択で、ユーザーのぷるりんと対戦相手を選んでください（%s）" % start_problem
 		_hud_label.visible = true
@@ -361,6 +383,15 @@ func _ready() -> void:
 	_start_notch_hint = StartNotchHint.new()
 	_start_notch_hint.name = "StartNotchHint"
 	$UI.add_child(_start_notch_hint)
+	if _replay:
+		_start_replay()
+		return
+	if not _online_view and not _is_online_host():
+		if ReplayConfig.values().is_empty():
+			_replay_error(ReplayConfig.last_error)
+			return
+		for error in ReplayTape.prune(Time.get_unix_time_from_system()):
+			push_error(error)
 	RaceAudio.play_race_entry()
 	# 画面のある所では、スタート前の見せ方から（画面の無いサーバー・ラボで走らせるときは、出さない）。
 	if not _is_online_host():
@@ -387,6 +418,9 @@ func _ready() -> void:
 
 ## 会場で待つ間の B・Esc は、出走表より先に受け取る。
 func _input(event: InputEvent) -> void:
+	if _replay:
+		_replay_input(event)
+		return
 	if not _free_waiting or _online_left:
 		return
 	if event.is_action_pressed("ui_cancel") or RaceControllerInput.is_cancel_pressed(event):
@@ -470,6 +504,8 @@ func _cancel_free_waiting() -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _replay:
+		return
 	# ボタンを押すと場面が変わることがあるので、画面は先に取っておく。
 	var viewport := get_viewport()
 	if _free_waiting and is_instance_valid(_free_cancel_dialog):
@@ -584,7 +620,7 @@ func _follow_runner(runner: Node3D) -> void:
 func _process(_delta: float) -> void:
 	# 後ろからの画面に替わってから、カウントダウンが始まるまで、スタートのノッチの案内を出す（↑↓ はカウントダウン中も選べる）。
 	if _start_countdown_view != null:
-		var choosing := _player != null and not _race_started and not _is_showing_pre_race() and not _is_in_paddock_overlay() and not bool(_start_countdown_view.call("is_counting")) and not _paused
+		var choosing := not _replay and _player != null and not _race_started and not _is_showing_pre_race() and not _is_in_paddock_overlay() and not bool(_start_countdown_view.call("is_counting")) and not _paused
 		_start_notch_hint.call("set_shown", choosing, _notch_gauge_screen_rect() if choosing else Rect2())
 	# 右上の札は、カウントダウンから結果の板が出るまで。
 	_race_info_box.visible = not _runners.is_empty() and not _is_showing_pre_race() and not _is_in_paddock_overlay() and not _result_panel.visible
@@ -603,6 +639,9 @@ func _process(_delta: float) -> void:
 	if _runners.is_empty():
 		return
 	_prepare_next_face()
+	if _replay:
+		_process_replay(_delta)
+		return
 	if _free_waiting:
 		_update_free_waiting()
 		return
@@ -645,6 +684,8 @@ func _process(_delta: float) -> void:
 		if _results_wait_remaining <= 0.0:
 			_show_results()
 	_update_hud()
+	if _replay_recording and not _paused:
+		call_deferred("_capture_replay_tick", _delta)
 
 
 ## ゴールの門の札を、いちばん後ろの走者に合わせる（全員が通りすぎるまでは「あと◯周」のまま）。
@@ -954,6 +995,8 @@ func _begin_start_countdown() -> void:
 	_countdown_label.visible = false
 	_start_countdown_view.call("show_count", _start_countdown_remaining)
 	RaceAudio.play_countdown_start()
+	if not _online_view and not _is_online_host():
+		_begin_replay_recording()
 
 
 ## 接触か押し合いが始まった瞬間だけ鳴らす。続いているあいだは、重ねて鳴らさない。
@@ -1040,14 +1083,14 @@ func _spawn_field() -> void:
 	_runners_by_id.clear()
 	_human_runners.clear()
 	_cpu_sub_runners.clear()
-	_online_view = RaceSession.is_online_view()
-	_brain = null if _online_view else BrainDriver.new(_track, _race_distance_m)
+	_online_view = not _replay and RaceSession.is_online_view()
+	_brain = null if _online_view or _replay else BrainDriver.new(_track, _race_distance_m)
 	# 出るのは、キャラが入っている枠だけ。スタートの位置は、枠の番号どおり（未選択の枠は、空けたまま）。
-	var entries := RaceSession.field_entries()
+	var entries: Array = RaceSession.replay_data["header"]["entries"] if _replay else RaceSession.field_entries()
 	var field_size := entries.size()
 	for i in entries.size():
 		var entry: Dictionary = entries[i]
-		var pururin := PururinRosterConfig.pururin_by_id(str(entry["id"])).duplicate(true)
+		var pururin: Dictionary = entry["pururin"].duplicate(true) if _replay else PururinRosterConfig.pururin_by_id(str(entry["id"])).duplicate(true)
 		# オンラインで同じプルが何体もいるときは、走者ごとの番号（runner_id）で見分ける。
 		var runner_id := str(entry.get("runner_id", entry["id"]))
 		pururin["id"] = runner_id
@@ -1060,7 +1103,7 @@ func _spawn_field() -> void:
 		var visual_id := str(entry["id"])
 		if not _online_view and DisplayServer.get_name() == "headless" and visual_id.begins_with("c-"):
 			visual_id = str(load("res://scripts/config/pururin_maker_config.gd").values()["base_pururin"])
-		var body := PururinBodyBuilder.build(PururinLookConfig.look_for(visual_id), PururinLookConfig.values())
+		var body := PururinBodyBuilder.build(entry["look"] if _replay else PururinLookConfig.look_for(visual_id), RaceSession.replay_data["header"]["look_config"] if _replay else PururinLookConfig.values())
 		body.name = "Body"
 		runner.add_child(body)
 		_runners_root.add_child(runner)
@@ -1068,7 +1111,7 @@ func _spawn_field() -> void:
 		var start_gate := int(entry["gate"])
 		var label: String = pururin["display_name"]
 		# CPUの席（人でも通信ごしの人でもない）は、育てたCPUが、人と同じ入口で動かす。
-		var brain_seat := not _online_view and not is_player and int(entry.get("peer_id", 0)) == 0
+		var brain_seat := not _replay and not _online_view and not is_player and int(entry.get("peer_id", 0)) == 0
 		runner.call(
 			"setup_for_race",
 			_track,
@@ -1080,6 +1123,11 @@ func _spawn_field() -> void:
 			_race_distance_m,
 			field_size
 		)
+		if _replay:
+			runner.set("puppet", true)
+			runner.set("pre_start_input", false)
+			runner.set_process(false)
+			body.set_process(false)
 		_runners.append(runner)
 		_runners_by_id[runner_id] = runner
 		var peer_id := int(entry.get("peer_id", 0))
@@ -1113,9 +1161,9 @@ func _spawn_field() -> void:
 				_camera.set("overview_ortho_size", 560.0)
 				_camera.set("overview_height", 500.0)
 	# 観戦モード（ユーザーの枠をCPUに替えた）：カメラは、その枠の子を追う（L1・R1 で、ほかの子へ替えられる）。
-	if _player == null and not _online_view and not _online_host and RaceSession.is_spectating() and _camera != null and _camera.has_method("set_follow_target"):
+	if _player == null and not _online_view and not _online_host and (RaceSession.is_spectating() or _replay) and _camera != null and _camera.has_method("set_follow_target"):
 		for runner: Node3D in _runners:
-			if int(runner.get("gate_index")) == RaceSession.user_slot():
+			if int(runner.get("gate_index")) == (int(RaceSession.replay_data["header"]["user_gate"]) if _replay else RaceSession.user_slot()):
 				_camera.call("set_follow_target", runner)
 		_camera.set("overview_ortho_size", 560.0)
 		_camera.set("overview_height", 500.0)
@@ -1777,6 +1825,8 @@ static func should_start_player_finish_celebration(remaining_m: float, live_plac
 
 
 func _start_player_finish_celebration(start_slow_motion: bool) -> void:
+	if _replay_recording and not _celebration.has_played():
+		_replay_tape.data["events"].append({"t": _replay_clock, "kind": "celebration", "id": str(_player.call("get_snapshot")["id"])})
 	var travel := -_goal_marker.global_transform.basis.z
 	travel.y = 0.0
 	# ウェブ版オフラインテストでは、紙ふぶきを出さない（スマホのブラウザでとても重いため）。スローの演出は、そのまま。
@@ -2050,6 +2100,8 @@ func _hud_runner() -> Node3D:
 ## 操作盤のハートの光る時刻。自分は鼓動の音に合わせ、ほかの子はその子の心拍の速さで数える。
 func _hud_heart_phase(runner: Node3D) -> float:
 	var bpm := float(runner.call("get_heart_rate_bpm"))
+	if _replay:
+		return fposmod(_replay_clock * bpm / 60.0, 1.0)
 	if runner == _player:
 		return RaceAudio.heartbeat_phase(bpm)
 	return fposmod(Time.get_ticks_msec() / 1000.0 * bpm / 60.0, 1.0)
@@ -2075,7 +2127,7 @@ func _hud_standings() -> Array:
 		rows.append({
 			"place": place,
 			"name": str(runner.get("display_name")),
-			"color": PururinVisualStyle.color_for_racer_id(str(runner.call("get_snapshot")["id"])),
+			"color": _runner_color(runner),
 			"player": runner == _player,
 			"watched": runner == watched and runner != _player,
 			"kind": control_kind(runner),
@@ -2178,7 +2230,7 @@ func _result_rows() -> Array:
 			"name": str(r.get("display_name")),
 			"trainer": str((r.get("_pururin") as Dictionary)["trainer_name"]),
 			"kind": control_kind(r),
-			"color": PururinVisualStyle.color_for_racer_id(str(r.call("get_snapshot")["id"])),
+			"color": _runner_color(r),
 			"player": r == _player,
 			"time_text": "打ち切り" if bool(r.call("is_cut_off")) else LocalRaceMath.format_race_time(float(r.call("get_finish_time"))),
 		})
@@ -2349,6 +2401,13 @@ func _build_result_board() -> void:
 	_result_retry_button.pressed.connect(_retry_same_race)
 	UIAudio.bind_button_sound(_result_retry_button, "confirmation")
 	buttons.add_child(_result_retry_button)
+	_replay_button = MenuStyle.pill_button("VTRを準備中", "quiet", 20, true)
+	_replay_button.name = "ReplayButton"
+	_replay_button.disabled = true
+	_replay_button.visible = not RaceSession.is_online_view() and not RaceSession.has_online_entries() and not _replay
+	_replay_button.pressed.connect(_watch_last_replay)
+	box.add_child(_replay_button)
+	box.move_child(_replay_button, buttons.get_index())
 	_result_return_button.reparent(buttons)
 	MenuStyle.style_pill_button(_result_return_button, "quiet", 20, 22, true)
 	_result_return_button.custom_minimum_size = Vector2(0.0, 56.0)
@@ -2388,7 +2447,12 @@ func _exit_tree() -> void:
 	# 誰の上にも付いていない目印は、木に無いので、ここで片づける。
 	if not _watch_marker.is_inside_tree():
 		_watch_marker.free()
-	_celebration.stop()
+	if _replay:
+		_replay_celebration.clear()
+	else:
+		_celebration.stop()
+		if _replay_recording:
+			_save_replay()
 	RaceAudio.stop_final_stretch_ambience()
 	RaceAudio.stop_heartbeat()
 	RaceAudio.stop_race_oneshots()
@@ -2402,7 +2466,10 @@ func _retry_same_race() -> void:
 
 
 func _return_to_race_select() -> void:
-	_celebration.stop()
+	if _replay:
+		RaceSession.replay_data = {}
+	else:
+		_celebration.stop()
 	if _online_view:
 		# レースの途中でやめるときは、待機室へ（走者は、サーバーでCPUトレーナーが代わりに走る）。
 		if not _race_over and _online_client != null and is_instance_valid(_online_client):
@@ -2411,3 +2478,244 @@ func _return_to_race_select() -> void:
 		return
 	RaceSession.mark_returning_from_race()
 	get_tree().change_scene_to_file(RACE_SELECT_SCENE)
+
+
+# ---------------------------------------------------------------- VTR（オフラインだけ）
+
+func _runner_color(runner: Node3D) -> Color:
+	if _replay:
+		for entry: Dictionary in _replay_tape.data["header"]["entries"]:
+			if int(entry["gate"]) == int(runner.get("gate_index")):
+				return Color(str(entry["look"]["primary_color"]))
+		assert(false, "VTRの出走表に、走者の枠がありません")
+		return Color.MAGENTA
+	return PururinVisualStyle.color_for_racer_id(str(runner.call("get_snapshot")["id"]))
+
+
+func _replay_frame() -> Dictionary:
+	var states: Array = []
+	for runner in _runners:
+		states.append(runner.call("get_online_state"))
+	return {"t": _replay_clock, "elapsed": _race_elapsed, "countdown": _start_countdown_remaining, "started": _race_started, "over": _race_over, "gate_shown": _start_gate.is_out(), "start_marker_shown": _start_marker.visible, "runners": states}
+
+
+func _begin_replay_recording() -> void:
+	_replay_tape = ReplayTape.new()
+	_replay_clock = 0.0
+	var entries := RaceSession.field_entries()
+	for i in entries.size():
+		var runner: Node3D = _runners[i]
+		entries[i]["pururin"] = (runner.get("_pururin") as Dictionary).duplicate(true)
+		entries[i]["trainer_name"] = entries[i]["pururin"]["trainer_name"]
+		entries[i]["look"] = PururinLookConfig.look_for(str(entries[i]["id"])).duplicate(true)
+	var header := {"entries": entries, "user_gate": RaceSession.user_slot(), "distance_m": _race_distance_m, "course": CourseBuilder.load_layout(), "look_config": PururinLookConfig.values().duplicate(true), "course_only": RaceSession.is_course_only()}
+	_replay_tape.start(header, _replay_frame())
+	_replay_path = ReplayTape.FOLDER.path_join("%d-%d.vtr" % [int(Time.get_unix_time_from_system()), Time.get_ticks_usec()])
+	_replay_recording = true
+
+
+func _capture_replay_tick(delta: float) -> void:
+	if not _replay_recording:
+		return
+	_replay_clock += delta
+	if _race_over and float(_replay_tape.data["result_at"]) < 0.0:
+		var rows := _result_rows()
+		var times := online_result_rows()
+		for i in rows.size():
+			rows[i].merge(times[i], true)
+		_replay_tape.set_result(_replay_clock, rows)
+	_replay_tape.capture(_replay_frame())
+	var result_at := float(_replay_tape.data["result_at"])
+	if result_at >= 0.0 and _replay_clock >= result_at + ReplayConfig.number("after_result_s"):
+		_save_replay()
+
+
+func _save_replay() -> void:
+	_replay_recording = false
+	_replay_tape.finish()
+	var result: Dictionary = _replay_tape.save_file(_replay_path)
+	if result.has("error"):
+		_replay_button.text = "VTRの保存に失敗"
+		push_error(str(result["error"]))
+		return
+	_replay_button.text = "VTRを見る"
+	_replay_button.disabled = false
+	print("VTR %dm: 圧縮前 %d bytes / 圧縮後 %d bytes (%s)" % [int(_race_distance_m), result["raw_bytes"], result["compressed_bytes"], _replay_path])
+
+
+func _watch_last_replay() -> void:
+	var result := ReplayTape.load_file(_replay_path)
+	if result.has("error"):
+		_replay_error(str(result["error"]))
+		return
+	RaceSession.replay_data = result["data"]
+	_celebration.stop()
+	get_tree().change_scene_to_file(RaceScenePreload.SCENE_PATH)
+
+
+func _replay_error(message: String) -> void:
+	push_error(message)
+	_hud_label.text = message
+	_hud_label.visible = true
+	set_process(false)
+
+
+func _start_replay() -> void:
+	_replay_tape = ReplayTape.new()
+	_replay_tape.data = RaceSession.replay_data
+	_camera.set_process(false)
+	_result_retry_button.visible = false
+	_replay_button.visible = false
+	_result_return_button.focus_mode = Control.FOCUS_NONE
+	_touch_controls.hide()
+	_start_notch_hint.hide()
+	_start_countdown_view.set_process(false)
+	_replay_label = Label.new()
+	_replay_label.position = Vector2(20.0, 12.0)
+	_replay_label.add_theme_font_size_override("font_size", 20)
+	$UI.add_child(_replay_label)
+	_seek_replay(0.0)
+
+
+func _replay_input(event: InputEvent) -> void:
+	if RaceControllerInput.is_cancel_pressed(event):
+		get_viewport().set_input_as_handled()
+		_return_to_race_select()
+		return
+	if _replay_tape == null:
+		return
+	if RaceControllerInput.is_accept_pressed(event):
+		_replay_playing = not _replay_playing
+		if not _replay_playing:
+			RaceAudio.stop_race_oneshots()
+			RaceAudio.stop_heartbeat()
+		get_viewport().set_input_as_handled()
+	var step := 0
+	if RaceControllerInput.is_button_pressed(event, JOY_BUTTON_DPAD_LEFT) or (event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_LEFT):
+		step = -1
+	elif RaceControllerInput.is_button_pressed(event, JOY_BUTTON_DPAD_RIGHT) or (event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_RIGHT):
+		step = 1
+	if step != 0:
+		_seek_replay(_replay_clock + step * ReplayConfig.number("seek_s"))
+		get_viewport().set_input_as_handled()
+
+
+func _process_replay(delta: float) -> void:
+	if _replay_playing:
+		var next := minf(_replay_clock + delta, _replay_tape.duration())
+		var before := _replay_clock
+		_replay_clock = next
+		_apply_replay_frame(next, next - before)
+		for event: Dictionary in _replay_tape.data["events"]:
+			if float(event["t"]) > before and float(event["t"]) <= next:
+				_play_replay_event(event)
+		if next >= _replay_tape.duration():
+			_replay_playing = false
+		var watched := _hud_runner()
+		if watched != null and _race_started and not bool(watched.call("is_finished")):
+			RaceAudio.update_heartbeat(float(watched.call("get_heart_rate_bpm")), delta)
+		else:
+			RaceAudio.stop_heartbeat()
+	_replay_celebration.set_playing(_replay_playing)
+	# カメラのゴール後の時刻も、VTRの時計へ戻す（一時停止中に回り込みを進めない）。
+	_camera.call("_process", delta)
+	var target := _camera.get("_target") as Node3D
+	if target != null:
+		_camera.set("_goal_seconds", maxf(_race_elapsed - float(target.call("get_finish_time")), 0.0) if bool(target.call("is_finished")) else 0.0)
+	_camera.call("_apply")
+	_replay_label.text = "VTR　%s　%.1f / %.1f秒　A・X: 再生/停止　←→: とぶ　B・C: 終わる" % ["再生" if _replay_playing else "停止", _replay_clock, _replay_tape.duration()]
+	_update_hud()
+
+
+func _play_replay_event(event: Dictionary) -> void:
+	var watched := _hud_runner()
+	if watched == null or str(watched.call("get_snapshot")["id"]) != str(event["id"]):
+		return
+	match str(event["kind"]):
+		"dash": RaceAudio.play_dash()
+		"boost": RaceAudio.play_boost()
+		"contact": RaceAudio.play_contact()
+		"goal": RaceAudio.play_player_finish_bell()
+
+
+func _apply_replay_frame(at: float, delta: float) -> void:
+	var frame: Dictionary = _replay_tape.frame_at(at)
+	_race_started = bool(frame["started"])
+	_race_elapsed = float(frame["elapsed"])
+	_race_over = float(_replay_tape.data["result_at"]) >= 0.0 and at >= float(_replay_tape.data["result_at"])
+	for state: Dictionary in frame["runners"]:
+		_runners_by_id[str(state["id"])].call("apply_replay_state", state, _race_started, delta)
+	var gate := _track.get_node(StartGate.ROOT_NAME) as Node3D
+	gate.visible = bool(frame["gate_shown"])
+	_start_marker.visible = bool(frame["start_marker_shown"])
+	_start_countdown_view.call("hide_all")
+	if not _race_started:
+		_start_countdown_view.call("show_count", float(frame["countdown"]))
+	elif _race_elapsed < StartCountdown.START_SECONDS:
+		_start_countdown_view.call("show_start")
+		_start_countdown_view.set("_start_time", _race_elapsed)
+	_result_panel.visible = _race_over
+	if _race_over:
+		_result_board.call("set_rows", _replay_tape.data["results"])
+		_set_result_title("VTR観戦　%dm" % int(_race_distance_m))
+	_update_goal_gate()
+	_replay_celebration.update(self, at, _race_over)
+
+
+func _seek_replay(at: float) -> void:
+	RaceAudio.stop_race_oneshots()
+	RaceAudio.stop_heartbeat()
+	_finish_hud_states.clear()
+	_replay_celebration.clear()
+	_replay_clock = clampf(at, 0.0, _replay_tape.duration())
+	for runner in _runners:
+		var body := runner.get_node("Body")
+		body.free()
+		var entry: Dictionary = _replay_tape.data["header"]["entries"][_runners.find(runner)]
+		body = PururinBodyBuilder.build(entry["look"], _replay_tape.data["header"]["look_config"])
+		body.name = "Body"
+		runner.add_child(body)
+		body.set_process(false)
+		runner.call("reset_replay_presentation")
+	var cursor := maxf(0.0, _replay_clock - ReplayConfig.number("warmup_s"))
+	_apply_replay_frame(cursor, 0.0)
+	while cursor < _replay_clock:
+		var next := minf(cursor + ReplayConfig.number("sample_interval_s"), _replay_clock)
+		_apply_replay_frame(next, next - cursor)
+		# ゴールしたときの表示も、巻き戻した位置から作り直す。
+		_update_race_hud()
+		cursor = next
+	_restore_replay_finish_hud()
+	_replay_celebration.clear()
+	_replay_celebration.update(self, _replay_clock, _race_over)
+	_replay_celebration.set_playing(_replay_playing)
+	var target := _camera.get("_target") as Node3D
+	if target != null:
+		_camera.set("_goal_seconds", maxf(_race_elapsed - float(target.call("get_finish_time")), 0.0) if bool(target.call("is_finished")) else 0.0)
+		_camera.call("set_follow_target", target, float(_camera.get("_goal_seconds")))
+	_heart_hud_drawn_msec = -1000000
+	_update_hud()
+
+
+## ゴールよりあとへとんでも、操作盤はゴールした時点の値で止める。
+func _restore_replay_finish_hud() -> void:
+	var frames: Array = _replay_tape.data["frames"]
+	var current: Dictionary = _replay_tape.frame_at(_replay_clock)
+	for i in _runners.size():
+		var runner: Node3D = _runners[i]
+		if not bool(runner.call("is_finished")):
+			continue
+		var lo := 0
+		var hi := frames.size() - 1
+		while lo < hi:
+			var mid := (lo + hi) / 2
+			if bool(frames[mid]["runners"][i]["finished"]):
+				hi = mid
+			else:
+				lo = mid + 1
+		runner.call("apply_replay_state", frames[lo]["runners"][i], bool(frames[lo]["started"]), 0.0)
+		var state := _runner_hud_state(runner)
+		state["time_text"] = LocalRaceMath.format_race_time(float(runner.call("get_finish_time")))
+		state["time_s"] = float(runner.call("get_finish_time"))
+		_finish_hud_states[runner] = state
+		runner.call("apply_replay_state", current["runners"][i], bool(current["started"]), 0.0)

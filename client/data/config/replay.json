@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "game_version": "2026.12.06",
+  "sample_interval_s": 0.05,
+  "after_result_s": 3.0,
+  "retention_days": 14,
+  "seek_s": 5.0,
+  "warmup_s": 2.0
+}

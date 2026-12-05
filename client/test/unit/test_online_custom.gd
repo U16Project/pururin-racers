@@ -767,6 +767,7 @@ func test_options_adds_a_persistent_toggle_in_the_keyboard_focus_order() -> void
 	var guide: Control = screen.get("_guide_button")
 	assert_eq(mode.get_node(mode.focus_neighbor_bottom), row)
 	assert_eq(row.get_node(row.focus_neighbor_bottom), guide)
+	assert_eq(row.find_valid_focus_neighbor(SIDE_LEFT), screen.find_child("QuitButton", true, false))
 	screen.queue_free()
 	await wait_process_frames(2)
 

@@ -1,6 +1,5 @@
 extends Control
-## ゲームモード選択。ストーリー・チュートリアル（どちらも準備中）・オフライン・オンラインフリー対戦・ともだち対戦・ぷるりん管理コーナーを選ぶ。
-## 見た目は、オンラインフリー対戦の画面と同じ組み立て（上の帯・絵つきのカード・下の帯）。
+## ゲームモード選択。絵つきのカードを3列に並べ、3段目はスクロールして見る。
 
 const RACE_SELECT_SCENE_PATH := "res://scenes/race_select.tscn"
 const MENU_SCENE_PATH := "res://scenes/options.tscn"
@@ -15,10 +14,11 @@ const PURURIN_MANAGER_SCENE_PATH := "res://scenes/pururin_manager.tscn"
 const CARD_GAP := 20
 ## 絵を、カードの縁から内側へ寄せる幅（選んでいるときの黄色い枠が、絵に隠れないように）。
 const CARD_INSET := 4.0
-## カードの並び（3列×2段）と、上下の帯からのすき間。
+## カードの並び（3列×3段）と、上の帯からのすき間。
 const CARD_COLUMNS := 3
 const CARD_TOP_GAP := 24.0
-const CARD_BOTTOM_GAP := 20.0
+const BASE_CARD_HEIGHT := 212.0
+const BASE_SCREEN_HEIGHT := 648.0
 ## カーソルが合ったときの効果：拡大しておいた絵が元の大きさへ縮んでいき、題とひとことの色が変わる（離れると戻る）。
 const IMAGE_REST_SCALE := 1.22
 const IMAGE_SHRINK_S := 0.7
@@ -43,6 +43,9 @@ const MODES := [
 	{"name": "PururinMakerButton", "title": "ぷるりん管理コーナー", "tag": "つくる", "tag_color": Color(1.0, 0.56, 0.74),
 		"text": "自分だけのぷるりんを作ります。部品も自分で足せます。",
 		"image": "res://assets/ui/mode_cards/manager.png", "region": Rect2(0, 0, 1536, 1024)},
+	{"name": "VTRWatchButton", "title": "VTR観戦", "tag": "準備中", "tag_color": Color(0.62, 0.68, 0.78), "preparing": true,
+		"text": "保存したレースを、好きな視点で見返します。準備中です。",
+		"image": "res://assets/ui/mode_cards/vtr.png", "region": Rect2(0, 0, 1536, 1024)},
 ]
 
 ## 最後に決めたモードへ、戻ってきたときのカーソルを戻す。
@@ -52,8 +55,10 @@ var _offline_button: Button
 var _online_button: Button
 var _friend_button: Button
 var _back_button: Button
-var _quit_button: Button
-var _quit_dialog: Control
+var _cards_view: ScrollContainer
+var _cards_grid: GridContainer
+var _scroll_tween: Tween
+var _third_row := false
 var _preparing_dialog: Control
 ## 準備中の窓を出したカード（閉じたら、カーソルをここへ戻す）。
 var _preparing_card: Button
@@ -61,18 +66,39 @@ var _preparing_card: Button
 
 func _ready() -> void:
 	MenuStyle.background(self, BACKGROUND_IMAGE_PATH)
-	MenuStyle.top_bar(self, "ゲームモード選択", TrainerProfile.trainer_name())
+	var top := MenuStyle.top_bar(self, "ゲームモード選択", TrainerProfile.trainer_name())
+	var hints := HBoxContainer.new()
+	hints.add_theme_constant_override("separation", 18)
+	top.add_child(hints)
+	top.move_child(hints, 0)
+	MenuStyle.guide_item(hints, "A", "決定")
+	_back_button = MenuStyle.guide_button(hints, "B", "戻る")
+	_back_button.name = "BackButton"
+	_back_button.pressed.connect(go_to_menu)
+	UIAudio.bind_button_sound(_back_button, "back")
+	_cards_view = ScrollContainer.new()
+	_cards_view.name = "CardsView"
+	_cards_view.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_cards_view.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_cards_view.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_cards_view.offset_top = MenuStyle.BAR_HEIGHT + CARD_TOP_GAP - MenuStyle.FOCUS_ROOM
+	_cards_view.offset_left = MenuStyle.SCREEN_MARGIN - MenuStyle.FOCUS_ROOM
+	_cards_view.offset_right = -MenuStyle.SCREEN_MARGIN + MenuStyle.FOCUS_ROOM
+	add_child(_cards_view)
+	var margin := MarginContainer.new()
+	margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for side in ["left", "right", "top", "bottom"]:
+		margin.add_theme_constant_override("margin_" + side, int(MenuStyle.FOCUS_ROOM))
+	margin.add_theme_constant_override("margin_bottom", int(CARD_TOP_GAP))
+	_cards_view.add_child(margin)
 	var grid := GridContainer.new()
 	grid.name = "Cards"
 	grid.columns = CARD_COLUMNS
 	grid.add_theme_constant_override("h_separation", CARD_GAP)
 	grid.add_theme_constant_override("v_separation", CARD_GAP)
-	grid.set_anchors_preset(Control.PRESET_FULL_RECT)
-	grid.offset_left = MenuStyle.SCREEN_MARGIN
-	grid.offset_right = -MenuStyle.SCREEN_MARGIN
-	grid.offset_top = MenuStyle.BAR_HEIGHT + CARD_TOP_GAP
-	grid.offset_bottom = -MenuStyle.GUIDE_HEIGHT - CARD_BOTTOM_GAP
-	add_child(grid)
+	_cards_grid = grid
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	margin.add_child(grid)
 	var cards: Array[Button] = []
 	for mode: Dictionary in MODES:
 		var card := _mode_card(mode)
@@ -83,6 +109,7 @@ func _ready() -> void:
 			UIAudio.bind_button_sound(card, "confirmation")
 		grid.add_child(card)
 		cards.append(card)
+		card.focus_entered.connect(_focus_card.bind(cards.size() - 1))
 	_offline_button = grid.get_node("OfflineFreeRaceButton")
 	_online_button = grid.get_node("OnlineFreeRaceButton")
 	_friend_button = grid.get_node("FriendRaceButton")
@@ -90,28 +117,10 @@ func _ready() -> void:
 	_online_button.pressed.connect(go_to_online_free_lobby)
 	_friend_button.pressed.connect(go_to_online_lobby)
 	(grid.get_node("PururinMakerButton") as Button).pressed.connect(go_to_pururin_maker)
-	var guide := MenuStyle.guide_bar(self)
-	MenuStyle.guide_item(guide, "A", "決定")
-	_back_button = MenuStyle.guide_button(guide, "B", "戻る")
-	_back_button.name = "BackButton"
-	_back_button.pressed.connect(go_to_menu)
-	UIAudio.bind_button_sound(_back_button, "back")
-	var spacer := Control.new()
-	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	guide.add_child(spacer)
-	var quit_button := MenuStyle.button("ゲームを終了", 15, MenuStyle.COLOR_BUTTON_QUIET)
-	quit_button.name = "QuitButton"
-	quit_button.add_theme_stylebox_override("normal", MenuStyle.box(MenuStyle.COLOR_BUTTON_QUIET, 14, 16.0, 2.0))
-	quit_button.add_theme_stylebox_override("hover", MenuStyle.box(MenuStyle.COLOR_BUTTON_QUIET.lightened(0.12), 14, 16.0, 2.0))
-	quit_button.add_theme_stylebox_override("focus", MenuStyle.focus_box(14))
-	quit_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	quit_button.pressed.connect(open_quit_dialog)
-	UIAudio.bind_button_sound(quit_button, "confirmation")
-	guide.add_child(quit_button)
-	_quit_button = quit_button
-	_link_focus(cards, quit_button)
-	_build_quit_dialog()
+	_link_focus(cards)
+	_build_bottom_shade()
+	resized.connect(_resize_cards)
+	_resize_cards()
 	_build_preparing_dialog()
 	(grid.get_node(_last_mode) as Button).grab_focus()
 
@@ -207,51 +216,61 @@ func _inset(control: Control, margin: float) -> void:
 	control.offset_bottom = -margin
 
 
-## カードは上下左右で行き来する。下の段から下で「ゲームを終了」、そこから上で右下のカードへ。
-func _link_focus(cards: Array[Button], quit_button: Button) -> void:
+## 空いている所へは移らず、B の案内はこれまで通りマウスで押せる。
+func _link_focus(cards: Array[Button]) -> void:
 	for index in cards.size():
 		var card := cards[index]
 		var column := index % CARD_COLUMNS
 		var left := cards[index - 1] if column > 0 else card
-		var right := cards[index + 1] if column < CARD_COLUMNS - 1 else card
+		var right := cards[index + 1] if column < CARD_COLUMNS - 1 and index + 1 < cards.size() else card
 		var up := cards[index - CARD_COLUMNS] if index >= CARD_COLUMNS else card
-		var down: Control = cards[index + CARD_COLUMNS] if index + CARD_COLUMNS < cards.size() else quit_button
+		var down := cards[index + CARD_COLUMNS] if index + CARD_COLUMNS < cards.size() else card
 		card.focus_neighbor_left = card.get_path_to(left)
 		card.focus_neighbor_right = card.get_path_to(right)
 		card.focus_neighbor_top = card.get_path_to(up)
 		card.focus_neighbor_bottom = card.get_path_to(down)
-	quit_button.focus_neighbor_top = quit_button.get_path_to(cards.back())
-	quit_button.focus_neighbor_bottom = quit_button.get_path_to(quit_button)
-	quit_button.focus_neighbor_left = quit_button.get_path_to(quit_button)
-	quit_button.focus_neighbor_right = quit_button.get_path_to(quit_button)
 
 
-## 「ゲームを終了」の確かめの窓（終了する・やめる。うっかり押しても終わらないよう、はじめのカーソルは「やめる」）。
-func _build_quit_dialog() -> void:
-	_quit_dialog = _dialog("QuitDialog")
-	var column := _dialog_column(_quit_dialog, "ゲームを終了しますか？")
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 16)
-	column.add_child(row)
-	var yes := MenuStyle.pill_button("終了する", "quiet", 19)
-	yes.name = "QuitYes"
-	yes.custom_minimum_size = Vector2(180.0, 46.0)
-	yes.pressed.connect(func() -> void: get_tree().quit())
-	row.add_child(yes)
-	var no := MenuStyle.pill_button("やめる", "primary", 19)
-	no.name = "QuitNo"
-	no.custom_minimum_size = Vector2(180.0, 46.0)
-	no.pressed.connect(close_quit_dialog)
-	UIAudio.bind_button_sound(no, "back")
-	MenuStyle.add_mark(no, "B", 24.0)
-	row.add_child(no)
-	for button: Button in [yes, no]:
-		button.focus_neighbor_top = button.get_path_to(button)
-		button.focus_neighbor_bottom = button.get_path_to(button)
-	yes.focus_neighbor_left = yes.get_path_to(yes)
-	yes.focus_neighbor_right = yes.get_path_to(no)
-	no.focus_neighbor_left = no.get_path_to(yes)
-	no.focus_neighbor_right = no.get_path_to(no)
+## 基本の高さ648では212。縦に広がった分を上の2段で分け、3段目の見える高さは約100のままにする。
+func _resize_cards() -> void:
+	var height := _card_height()
+	for card: Control in _cards_grid.get_children():
+		card.custom_minimum_size.y = height
+	if _third_row:
+		_focus_card.call_deferred(CARD_COLUMNS * 2)
+
+
+func _card_height() -> float:
+	return BASE_CARD_HEIGHT + (size.y - BASE_SCREEN_HEIGHT) / 2.0
+
+
+func _focus_card(index: int) -> void:
+	_third_row = index >= CARD_COLUMNS * 2
+	if is_instance_valid(_scroll_tween):
+		_scroll_tween.kill()
+	# 箱の並びが決まる前でも、3段分の高さから送り先を求められる。
+	var height := _card_height()
+	var target := maxf(0.0, height * 3.0 + CARD_GAP * 2.0 + MenuStyle.FOCUS_ROOM + CARD_TOP_GAP - _cards_view.size.y) if _third_row else 0.0
+	_scroll_tween = create_tween()
+	_scroll_tween.tween_property(_cards_view, "scroll_vertical", int(ceil(target)), 0.25).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+
+func _build_bottom_shade() -> void:
+	var shade := TextureRect.new()
+	shade.name = "BottomShade"
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	shade.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	shade.offset_top = -40.0
+	var gradient := Gradient.new()
+	gradient.set_color(0, Color(MenuStyle.COLOR_BAR, 0.0))
+	gradient.set_color(1, MenuStyle.COLOR_BAR)
+	var texture := GradientTexture2D.new()
+	texture.gradient = gradient
+	texture.fill_from = Vector2.ZERO
+	texture.fill_to = Vector2.DOWN
+	shade.texture = texture
+	shade.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	add_child(shade)
 
 
 ## 「まだ準備中です」の窓（ボタンは「閉じる」だけ）。
@@ -313,16 +332,6 @@ func close_preparing_dialog() -> void:
 	_preparing_card.grab_focus()
 
 
-func open_quit_dialog() -> void:
-	_quit_dialog.visible = true
-	(_quit_dialog.find_child("QuitNo", true, false) as Button).grab_focus()
-
-
-func close_quit_dialog() -> void:
-	_quit_dialog.visible = false
-	_quit_button.grab_focus()
-
-
 ## オンラインフリー対戦：共通のロビーへ。
 func go_to_online_free_lobby() -> void:
 	_last_mode = "OnlineFreeRaceButton"
@@ -353,13 +362,10 @@ func go_to_menu() -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	var viewport := get_viewport()
 	# 窓が出ている間：B・Esc は「やめる」「閉じる」、A は選んでいるボタン。後ろの画面には届けない。
-	if _quit_dialog.visible or _preparing_dialog.visible:
+	if _preparing_dialog.visible:
 		if event.is_action_pressed("ui_cancel") or RaceControllerInput.is_cancel_pressed(event):
 			UIAudio.play_back()
-			if _preparing_dialog.visible:
-				close_preparing_dialog()
-			else:
-				close_quit_dialog()
+			close_preparing_dialog()
 		elif RaceControllerInput.is_accept_pressed(event):
 			RaceControllerInput.activate_focused_control(viewport)
 		viewport.set_input_as_handled()

@@ -7,6 +7,13 @@ const PururinRosterConfig := preload("res://scripts/config/pururin_roster_config
 const TrainerProfile := preload("res://scripts/config/trainer_profile.gd")
 const CpuTrainers := preload("res://scripts/config/cpu_trainers_config.gd")
 const MyPururins := preload("res://scripts/config/my_pururins.gd")
+## VTRを開いている間だけ記録を渡す。レース選択の内容は変更しない。
+static var replay_data: Dictionary = {}
+
+static func is_replay() -> bool:
+	return not replay_data.is_empty()
+
+
 static var _trainer_ids: Array[String] = _empty_slots()
 
 static func slot_trainer_id(slot: int) -> String:
