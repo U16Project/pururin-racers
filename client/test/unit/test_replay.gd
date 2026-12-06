@@ -10,10 +10,14 @@ const Look := preload("res://scripts/config/pururin_look_config.gd")
 const Roster := preload("res://scripts/config/pururin_roster_config.gd")
 const Math := preload("res://scripts/local_race_math.gd")
 const Gate := preload("res://scripts/presentation/start_gate.gd")
+const ReplayPanel := preload("res://scripts/replay/replay_panel.gd")
+const Camera := preload("res://scripts/local_race_camera.gd")
 var _folder := "user://test_replay_%d" % Time.get_ticks_usec()
 
 func after_each() -> void:
 	Session.replay_data = {}
+	for key: Key in [KEY_LEFT, KEY_RIGHT]:
+		_hold_key(key, false)
 	if DirAccess.dir_exists_absolute(_folder):
 		for name in DirAccess.get_files_at(_folder):
 			DirAccess.remove_absolute(_folder.path_join(name))
@@ -109,6 +113,117 @@ func test_missing_config_and_incompatible_tape_are_errors() -> void:
 	tape.data.frames[0].runners[0].erase("progress")
 	assert_false(Tape.validate(tape.data).is_empty())
 
+func test_speed_steps_must_rise_and_include_normal_speed() -> void:
+	assert_true(Config.validate(Config.values()).is_empty())
+	assert_true(1.0 in Config.speeds())
+	for speeds: Variant in [[], [2.0, 1.0], [0.5, 2.0], "1", [1.0, 99.0]]:
+		var config := Config.values().duplicate(true)
+		config["speeds"] = speeds
+		assert_false(Config.validate(config).is_empty(), str(speeds))
+
+func test_panel_texts_are_what_the_player_reads() -> void:
+	assert_eq(ReplayPanel.time_text(47.56), "0:47.5")
+	assert_eq(ReplayPanel.time_text(137.3), "2:17.3")
+	assert_eq(ReplayPanel.speed_text(1.0), "×1")
+	assert_eq(ReplayPanel.speed_text(0.25), "×0.25")
+	assert_eq(ReplayPanel.DISPLAY_NAMES, ["全表示", "VTR操作盤のみ非表示", "VTR操作盤・レース中表示を非表示"])
+
+func _hold_key(key: Key, pressed: bool) -> void:
+	var event := InputEventKey.new()
+	event.keycode = key
+	event.physical_keycode = key
+	event.pressed = pressed
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+
+func _key(key: Key) -> InputEventKey:
+	var event := InputEventKey.new()
+	event.physical_keycode = key
+	event.pressed = true
+	return event
+
+func _pad(button: JoyButton) -> InputEventJoypadButton:
+	var event := InputEventJoypadButton.new()
+	event.button_index = button
+	event.pressed = true
+	return event
+
+## 長い（60秒）VTRを、再生の場面で開く。
+func _long_replay() -> Node3D:
+	var tape := _tape()
+	var distance: float = tape.data.header.distance_m
+	tape.data.frames = [_frame(0.0), _frame(60.0, distance, true)]
+	tape.set_result(60.0, [{"place": 1, "name": "テスト", "trainer": "テスト", "kind": "", "color": Color.RED, "player": true, "time_text": "1:00.00"}])
+	Session.replay_data = tape.data
+	var race := Scene.instantiate()
+	add_child_autofree(race)
+	race.set_process(false)
+	return race
+
+func test_speed_hold_scan_display_and_quit_controls() -> void:
+	var race := _long_replay()
+	var speeds := Config.speeds()
+	var step := 0.1
+	race.call("_seek_replay", 10.0)
+	# 再生速度：上で1段速く、下で1段遅く。端で止まる。
+	race.call("_replay_input", _key(KEY_UP))
+	var faster: float = speeds[mini(speeds.find(1.0) + 1, speeds.size() - 1)]
+	race.call("_process_replay", step)
+	assert_almost_eq(float(race.get("_replay_clock")), 10.0 + step * faster, 0.0001)
+	for i in speeds.size() + 1:
+		race.call("_replay_input", _pad(JOY_BUTTON_DPAD_DOWN))
+	assert_eq(race.call("_replay_speed"), speeds[0])
+	for i in speeds.size():
+		race.call("_replay_input", _key(KEY_UP))
+	assert_eq(race.call("_replay_speed"), speeds.back())
+	# 短く押した右は、離したときに5秒とぶ。
+	race.set("_replay_playing", false)
+	race.call("_seek_replay", 10.0)
+	_hold_key(KEY_RIGHT, true)
+	race.call("_process_replay", Config.number("hold_s") * 0.5)
+	_hold_key(KEY_RIGHT, false)
+	race.call("_process_replay", 0.0)
+	assert_almost_eq(float(race.get("_replay_clock")), 10.0 + Config.number("seek_s"), 0.0001)
+	assert_false(race.get("_replay_playing"))
+	# 長押しした左は、早戻し。離すと、その時刻から再生する。
+	var from: float = race.get("_replay_clock")
+	_hold_key(KEY_LEFT, true)
+	race.call("_process_replay", Config.number("hold_s"))
+	var scanned := from - Config.number("scan_speed") * Config.number("hold_s")
+	assert_almost_eq(float(race.get("_replay_clock")), scanned, 0.0001)
+	var panel: CanvasLayer = race.get("_replay_panel")
+	assert_eq((panel.find_child("StateLabel", true, false) as Label).text, "早戻し")
+	assert_eq((panel.find_child("SpeedChip", true, false) as Label).text, ReplayPanel.speed_text(Config.number("scan_speed")))
+	_hold_key(KEY_LEFT, false)
+	race.call("_process_replay", 0.0)
+	assert_almost_eq(float(race.get("_replay_clock")), scanned, 0.0001)
+	assert_true(race.get("_replay_playing"))
+	# 視点の名前は、カメラの今の視点。
+	var view_label := panel.find_child("ViewLabel", true, false) as Label
+	assert_eq(view_label.text, "視点切替（現在：%s）" % Camera.VIEW_NAMES[Camera.View.DEFAULT])
+	# SELECT：全表示 → VTR操作盤のみ非表示 → 全部非表示 → 全表示。押すたびに札が出る。
+	var ui: CanvasLayer = race.get_node("UI")
+	for mode in [1, 2, 0]:
+		race.call("_replay_input", _pad(JOY_BUTTON_BACK))
+		assert_eq(panel.call("is_panel_visible"), mode == 0)
+		assert_eq(ui.visible, mode < 2)
+		assert_eq(panel.call("toast_text"), ReplayPanel.DISPLAY_NAMES[mode])
+		# 札の高さは、文字の高さだけ（前の札の位置に引きずられない）。
+		var toast := panel.find_child("DisplayToast", true, false) as Control
+		assert_almost_eq(toast.size.y, toast.get_combined_minimum_size().y, 0.5)
+	# B は、確認の窓を開く（はじめのカーソルは「やめる」）。B で閉じる。窓の間は時計が止まる。
+	race.call("_replay_input", _key(KEY_C))
+	assert_true(panel.call("is_quit_open"))
+	assert_eq(get_viewport().gui_get_focus_owner(), panel.find_child("ReplayQuitNo", true, false))
+	var clock: float = race.get("_replay_clock")
+	race.call("_process_replay", step)
+	assert_eq(race.get("_replay_clock"), clock)
+	race.call("_replay_input", _pad(JOY_BUTTON_DPAD_LEFT))
+	assert_eq(get_viewport().gui_get_focus_owner(), panel.find_child("ReplayQuitYes", true, false))
+	race.call("_replay_input", _pad(JOY_BUTTON_B))
+	assert_false(panel.call("is_quit_open"))
+	assert_true(race.is_inside_tree())
+
 func test_replay_scene_seeks_across_start_goal_and_results_without_simulation() -> void:
 	var tape := _tape()
 	var distance: float = tape.data.header.distance_m
@@ -152,12 +267,12 @@ func test_replay_scene_seeks_across_start_goal_and_results_without_simulation() 
 	race.call("_process_replay", Config.number("sample_interval_s"))
 	assert_eq(race.get("_replay_clock"), clock)
 	assert_false(race.get("_replay_recording"))
-	event.physical_keycode = KEY_RIGHT
-	race.call("_replay_input", event)
-	assert_almost_eq(float(race.get("_replay_clock")), minf(Config.number("seek_s"), tape.duration()), 0.000001)
-	event.physical_keycode = KEY_LEFT
-	race.call("_replay_input", event)
-	assert_eq(race.get("_replay_clock"), 0.0)
+	for key: Key in [KEY_RIGHT, KEY_LEFT]:
+		_hold_key(key, true)
+		race.call("_process_replay", 0.0)
+		_hold_key(key, false)
+		race.call("_process_replay", 0.0)
+		assert_almost_eq(float(race.get("_replay_clock")), minf(Config.number("seek_s"), tape.duration()) if key == KEY_RIGHT else 0.0, 0.000001)
 	var pad := InputEventJoypadButton.new()
 	pad.button_index = JOY_BUTTON_A
 	pad.pressed = true

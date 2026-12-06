@@ -3,6 +3,7 @@ extends Node3D
 const ReplayTape := preload("res://scripts/replay/replay_tape.gd")
 const ReplayConfig := preload("res://scripts/replay/replay_config.gd")
 const ReplayCelebration := preload("res://scripts/replay/replay_celebration.gd")
+const ReplayPanel := preload("res://scripts/replay/replay_panel.gd")
 const GoalVisual := preload("res://scripts/presentation/goal_visual.gd")
 const CourseMarkers := preload("res://scripts/presentation/course_markers.gd")
 const RaceVenue := preload("res://scripts/presentation/race_venue.gd")
@@ -101,7 +102,14 @@ var _replay_playing := true
 var _replay_recording := false
 var _replay_path := ""
 var _replay_button: Button
-var _replay_label: Label
+var _replay_panel: CanvasLayer
+## 再生速度の段（replay.json の speeds の何番目か）。
+var _replay_speed_index := 0
+## 左右を押している向き（-1・0・1）と、押している秒数（長押しで早送り・早戻し）。
+var _replay_hold_dir := 0
+var _replay_hold_s := 0.0
+## SELECT の表示切替（0＝全表示、1＝VTR操作盤のみ非表示、2＝VTR操作盤・レース中表示を非表示）。
+var _replay_display_mode := 0
 var _replay_celebration := ReplayCelebration.new()
 
 var _start_countdown_view: Control
@@ -407,7 +415,7 @@ func _ready() -> void:
 		"Xキー・Space／A　ブレーキ",
 		"Cキー／B　ダッシュ",
 		"Zキー／X　ブースト",
-		"Sキー／Y　視点切替（通常・遠距離・上空・一人称）",
+		"Sキー／Y　視点切替（通常・遠め・上方）",
 		"右スティック　見回す（離すと戻る）",
 		"Shift＋WASD・QE　カメラの微調整",
 		"右スティック押込／R　リセット",
@@ -2570,60 +2578,170 @@ func _start_replay() -> void:
 	_touch_controls.hide()
 	_start_notch_hint.hide()
 	_start_countdown_view.set_process(false)
-	_replay_label = Label.new()
-	_replay_label.position = Vector2(20.0, 12.0)
-	_replay_label.add_theme_font_size_override("font_size", 20)
-	$UI.add_child(_replay_label)
+	_replay_speed_index = ReplayConfig.speeds().find(1.0)
+	_replay_panel = ReplayPanel.new()
+	add_child(_replay_panel)
+	_replay_panel.call("set_marks", _replay_start_time(), _replay_first_goal_time(), _replay_tape.duration())
 	_seek_replay(0.0)
 
 
+## スタートした時刻（VTRの時計）。
+func _replay_start_time() -> float:
+	for frame: Dictionary in _replay_tape.data["frames"]:
+		if bool(frame["started"]):
+			return float(frame["t"])
+	return -1.0
+
+
+## 1着がゴールした時刻（VTRの時計）。
+func _replay_first_goal_time() -> float:
+	var first := -1.0
+	for event: Dictionary in _replay_tape.data["events"]:
+		if str(event["kind"]) == "goal" and (first < 0.0 or float(event["t"]) < first):
+			first = float(event["t"])
+	return first
+
+
+func _replay_speed() -> float:
+	return float(ReplayConfig.speeds()[_replay_speed_index])
+
+
 func _replay_input(event: InputEvent) -> void:
+	if _replay_tape == null or _replay_panel == null:
+		if RaceControllerInput.is_cancel_pressed(event):
+			get_viewport().set_input_as_handled()
+			_return_to_race_select()
+		return
+	# 終わる確認の窓が開いている間は、窓の操作だけ。
+	if _replay_panel.call("is_quit_open"):
+		if event is InputEventMouse:
+			return
+		get_viewport().set_input_as_handled()
+		if RaceControllerInput.is_cancel_pressed(event):
+			_replay_panel.call("close_quit")
+		elif RaceControllerInput.is_accept_pressed(event):
+			_replay_panel.call("press_quit_focus")
+		elif _replay_pressed(event, JOY_BUTTON_DPAD_LEFT, KEY_LEFT):
+			_replay_panel.call("move_quit_focus", -1)
+		elif _replay_pressed(event, JOY_BUTTON_DPAD_RIGHT, KEY_RIGHT):
+			_replay_panel.call("move_quit_focus", 1)
+		return
 	if RaceControllerInput.is_cancel_pressed(event):
 		get_viewport().set_input_as_handled()
-		_return_to_race_select()
-		return
-	if _replay_tape == null:
-		return
-	if RaceControllerInput.is_accept_pressed(event):
+		_replay_hold_dir = 0
+		RaceAudio.stop_race_oneshots()
+		RaceAudio.stop_heartbeat()
+		_replay_panel.call("open_quit", _return_to_race_select)
+	elif RaceControllerInput.is_accept_pressed(event):
+		get_viewport().set_input_as_handled()
 		_replay_playing = not _replay_playing
 		if not _replay_playing:
 			RaceAudio.stop_race_oneshots()
 			RaceAudio.stop_heartbeat()
+	elif _replay_pressed(event, JOY_BUTTON_DPAD_UP, KEY_UP) or _replay_pressed(event, JOY_BUTTON_DPAD_DOWN, KEY_DOWN):
 		get_viewport().set_input_as_handled()
-	var step := 0
-	if RaceControllerInput.is_button_pressed(event, JOY_BUTTON_DPAD_LEFT) or (event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_LEFT):
-		step = -1
-	elif RaceControllerInput.is_button_pressed(event, JOY_BUTTON_DPAD_RIGHT) or (event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_RIGHT):
-		step = 1
-	if step != 0:
-		_seek_replay(_replay_clock + step * ReplayConfig.number("seek_s"))
+		var step := 1 if _replay_pressed(event, JOY_BUTTON_DPAD_UP, KEY_UP) else -1
+		_replay_speed_index = clampi(_replay_speed_index + step, 0, ReplayConfig.speeds().size() - 1)
+		if not is_equal_approx(_replay_speed(), 1.0):
+			RaceAudio.stop_race_oneshots()
+			RaceAudio.stop_heartbeat()
+	elif _replay_pressed(event, JOY_BUTTON_BACK, KEY_L):
 		get_viewport().set_input_as_handled()
+		_replay_display_mode = (_replay_display_mode + 1) % ReplayPanel.DISPLAY_NAMES.size()
+		_apply_replay_display()
+		_replay_panel.call("show_display_toast", _replay_display_mode, ReplayConfig.number("toast_s"))
+	elif _replay_pressed(event, JOY_BUTTON_DPAD_LEFT, KEY_LEFT) or _replay_pressed(event, JOY_BUTTON_DPAD_RIGHT, KEY_RIGHT):
+		# 左右は、押している長さを毎コマ見て決める（短く押す＝5秒とぶ、長押し＝早送り・早戻し）。
+		get_viewport().set_input_as_handled()
+
+
+## そのボタンか、そのキーを押した瞬間か。
+static func _replay_pressed(event: InputEvent, button: JoyButton, key: Key) -> bool:
+	return RaceControllerInput.is_button_pressed(event, button) or (event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == key)
+
+
+## 左右を押している向き（左＝-1、右＝1）。
+func _replay_held_direction() -> int:
+	var left := RaceControllerInput.button_down(JOY_BUTTON_DPAD_LEFT) or Input.is_physical_key_pressed(KEY_LEFT)
+	var right := RaceControllerInput.button_down(JOY_BUTTON_DPAD_RIGHT) or Input.is_physical_key_pressed(KEY_RIGHT)
+	return int(right) - int(left)
+
+
+## SELECT の表示切替を、画面へ当てる。
+func _apply_replay_display() -> void:
+	_replay_panel.call("set_panel_visible", _replay_display_mode == 0)
+	$UI.visible = _replay_display_mode < 2
+	# 自分の子の足元の輪も、撮影のときは隠す（見ている子の頭の上の三角は、毎コマ外す）。
+	for runner in _runners:
+		for child in runner.get_children():
+			if child.get_script() == PlayerGroundMarker:
+				(child as Node3D).visible = _replay_display_mode < 2
 
 
 func _process_replay(delta: float) -> void:
-	if _replay_playing:
-		var next := minf(_replay_clock + delta, _replay_tape.duration())
+	var direction := 0 if _replay_panel.call("is_quit_open") else _replay_held_direction()
+	var scanning := false
+	if direction != 0:
+		if direction != _replay_hold_dir:
+			_replay_hold_dir = direction
+			_replay_hold_s = 0.0
+		_replay_hold_s += delta
+		scanning = _replay_hold_s >= ReplayConfig.number("hold_s")
+	elif _replay_hold_dir != 0:
+		# 離したとき：短く押した＝5秒とぶ。長押しした＝その時刻から、選んでいる速さで再生。
+		var step := _replay_hold_dir
+		var held := _replay_hold_s >= ReplayConfig.number("hold_s")
+		_replay_hold_dir = 0
+		if held:
+			_replay_playing = true
+			_seek_replay(_replay_clock)
+		else:
+			_seek_replay(_replay_clock + step * ReplayConfig.number("seek_s"))
+	var particle_speed := 0.0
+	if _replay_panel.call("is_quit_open"):
+		pass
+	elif scanning:
+		RaceAudio.stop_race_oneshots()
+		RaceAudio.stop_heartbeat()
 		var before := _replay_clock
+		_replay_clock = clampf(_replay_clock + direction * ReplayConfig.number("scan_speed") * delta, 0.0, _replay_tape.duration())
+		# 早戻しは、体を逆向きに揺らさない（位置だけ戻し、離した所でなじませる）。
+		_apply_replay_frame(_replay_clock, _replay_clock - before if direction > 0 else 0.0)
+		particle_speed = ReplayConfig.number("scan_speed") if direction > 0 else 0.0
+	elif _replay_playing:
+		var speed := _replay_speed()
+		var before := _replay_clock
+		var next := minf(_replay_clock + delta * speed, _replay_tape.duration())
 		_replay_clock = next
 		_apply_replay_frame(next, next - before)
-		for event: Dictionary in _replay_tape.data["events"]:
-			if float(event["t"]) > before and float(event["t"]) <= next:
-				_play_replay_event(event)
+		# 音は、ふつうの速さのときだけ。
+		var with_sound := is_equal_approx(speed, 1.0)
+		if with_sound:
+			for event: Dictionary in _replay_tape.data["events"]:
+				if float(event["t"]) > before and float(event["t"]) <= next:
+					_play_replay_event(event)
 		if next >= _replay_tape.duration():
 			_replay_playing = false
 		var watched := _hud_runner()
-		if watched != null and _race_started and not bool(watched.call("is_finished")):
+		if with_sound and _replay_playing and watched != null and _race_started and not bool(watched.call("is_finished")):
 			RaceAudio.update_heartbeat(float(watched.call("get_heart_rate_bpm")), delta)
 		else:
 			RaceAudio.stop_heartbeat()
-	_replay_celebration.set_playing(_replay_playing)
+		particle_speed = speed if _replay_playing else 0.0
+	_replay_celebration.set_speed(particle_speed)
 	# カメラのゴール後の時刻も、VTRの時計へ戻す（一時停止中に回り込みを進めない）。
 	_camera.call("_process", delta)
 	var target := _camera.get("_target") as Node3D
 	if target != null:
 		_camera.set("_goal_seconds", maxf(_race_elapsed - float(target.call("get_finish_time")), 0.0) if bool(target.call("is_finished")) else 0.0)
 	_camera.call("_apply")
-	_replay_label.text = "VTR　%s　%.1f / %.1f秒　A・X: 再生/停止　←→: とぶ　B・C: 終わる" % ["再生" if _replay_playing else "停止", _replay_clock, _replay_tape.duration()]
+	if _replay_display_mode == 2:
+		_watch_marker.call("attach_to", null)
+	var state := "play" if _replay_playing else "pause"
+	if scanning:
+		state = "forward" if direction > 0 else "backward"
+	var shown_speed := ReplayConfig.number("scan_speed") if scanning else _replay_speed()
+	_replay_panel.call("show_state", state, shown_speed, _replay_clock, _replay_tape.duration(), LocalRaceCamera.VIEW_NAMES[_camera.get("view")])
 	_update_hud()
 
 
@@ -2688,7 +2806,7 @@ func _seek_replay(at: float) -> void:
 	_restore_replay_finish_hud()
 	_replay_celebration.clear()
 	_replay_celebration.update(self, _replay_clock, _race_over)
-	_replay_celebration.set_playing(_replay_playing)
+	_replay_celebration.set_speed(_replay_speed() if _replay_playing else 0.0)
 	var target := _camera.get("_target") as Node3D
 	if target != null:
 		_camera.set("_goal_seconds", maxf(_race_elapsed - float(target.call("get_finish_time")), 0.0) if bool(target.call("is_finished")) else 0.0)

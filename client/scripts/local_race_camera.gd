@@ -1,26 +1,25 @@
 extends Camera3D
-## ローカルレースのカメラ。追う視点を6つ切り替える（デフォルト・遠距離・前・横・上空・一人称の順）。
+## ローカルレースのカメラ。追う視点を3つ切り替える（通常視点・遠め視点・上方視点の順。どれも後ろから）。
 ## ゲームパッドの右スティックかキーボードの A・D・W を押している間は「見回し」になり、倒した向きを見る。離すと元の視点に戻る。
 ## 追っている走者がゴールすると、少ししてから、前へ回り込んで、まわりをゆっくり回りながら映す
-## （走者との距離と高さは、選んでいる視点のまま。視点の切り替えと見回しは、レース中と同じ。一人称は回り込まない）。
+## （走者との距離と高さは、選んでいる視点のまま。視点の切り替えと見回しは、レース中と同じ）。
 
 const RaceControllerInput := preload("res://scripts/input/race_controller_input.gd")
 
 signal follow_step_requested(step: int)
 signal return_player_requested
 
-enum View { DEFAULT, FAR, FIRST_PERSON, OVERHEAD, FRONT, SIDE }
+enum View { DEFAULT, FAR, OVERHEAD }
 
-## 各視点の、後ろへの距離・高さ（m）と、見る先。look_ahead が true のときは、まっすぐ前を見る（傾きなし）。
+## 各視点の、後ろへの距離・高さ（m）。
 const VIEW_SETTINGS := {
-	View.DEFAULT: {"back": 6.0, "height": 3.0, "look_ahead": false},
-	View.FAR: {"back": 12.0, "height": 4.0, "look_ahead": false},
-	View.FIRST_PERSON: {"back": 0.0, "height": 1.55, "look_ahead": true},
-	View.OVERHEAD: {"back": 27.0, "height": 13.0, "look_ahead": false},
-	View.FRONT: {"back": 6.0, "height": 2.0, "look_ahead": false, "angle": PI},
-	View.SIDE: {"back": 6.0, "height": 2.0, "look_ahead": false, "angle": PI * 0.5},
+	View.DEFAULT: {"back": 6.0, "height": 3.0},
+	View.FAR: {"back": 12.0, "height": 4.0},
+	View.OVERHEAD: {"back": 27.0, "height": 13.0},
 }
-const VIEW_ORDER := [View.DEFAULT, View.FAR, View.FRONT, View.SIDE, View.OVERHEAD, View.FIRST_PERSON]
+const VIEW_ORDER := [View.DEFAULT, View.FAR, View.OVERHEAD]
+## 画面に出す視点の名前。
+const VIEW_NAMES := {View.DEFAULT: "通常視点", View.FAR: "遠め視点", View.OVERHEAD: "上方視点"}
 ## オンラインでは、これまでの視点と操作を使う。
 const FOLLOW_CHORD_SECONDS := 0.15
 ## 追う視点で見る点の高さ（走者の足元から）。
@@ -59,8 +58,6 @@ func _ready() -> void:
 
 
 func set_follow_target(node: Node3D, seconds_since_goal: float = 0.0) -> void:
-	if is_instance_valid(_target):
-		_set_own_body_visible(true)
 	_target = node
 	_goal_seconds = maxf(seconds_since_goal, 0.0) if _target_finished() else 0.0
 	_goal_orbit_origin = 0.0
@@ -168,7 +165,7 @@ func advance_goal_view(delta: float) -> void:
 	_goal_seconds = _goal_seconds + delta if _target_finished() else 0.0
 
 
-## 一人称は首を振り、それ以外は追う子を中心に回る。
+## 追う子を中心に回る。
 func apply_turn(turn: Vector2, delta: float) -> void:
 	if turn.x > 0.0 and turn.y > 0.0:
 		reset_view()
@@ -216,14 +213,10 @@ func _apply() -> void:
 	forward.y = 0.0
 	forward = forward.normalized() if forward.length_squared() > 0.0001 else Vector3.FORWARD
 	var stick := RaceControllerInput.look_vector() if accepts_input() else Vector2.ZERO
-	var looking_around := stick.length_squared() > 0.0
-	var first_person := view == View.FIRST_PERSON
-	_set_own_body_visible(not first_person)
-	if looking_around and not first_person:
+	if stick.length_squared() > 0.0:
 		_apply_look_around(forward, stick)
 	else:
-		# 一人称の見回しは、位置と傾きはそのままで、向きだけ変える。
-		_apply_view(forward, -look_yaw_from_stick(stick) if looking_around else 0.0)
+		_apply_view(forward)
 
 
 ## 見回し：自分の真上から、倒した向きを、見下ろして見る。
@@ -235,12 +228,10 @@ func _apply_look_around(forward: Vector3, stick: Vector2) -> void:
 	look_at(global_position + direction, Vector3.UP)
 
 
-func _apply_view(forward: Vector3, look_yaw: float = 0.0) -> void:
+func _apply_view(forward: Vector3) -> void:
 	var settings: Dictionary = VIEW_SETTINGS[view]
-	# ゴール後は、走者のまわりを回る（一人称は、そのまま）。
-	var orbit := 0.0 if bool(settings["look_ahead"]) else goal_orbit_angle(_goal_seconds) - _goal_orbit_origin
-	if not bool(settings["look_ahead"]):
-		orbit += float(settings.get("angle", 0.0)) + _yaw_offset
+	# ゴール後は、走者のまわりを回る。
+	var orbit := goal_orbit_angle(_goal_seconds) - _goal_orbit_origin + _yaw_offset
 	if orbit != 0.0:
 		forward = (Basis(Vector3.UP, orbit) * forward).normalized()
 	var back := clampf(float(settings["back"]) + _back_offset, BACK_MIN_M, BACK_MAX_M)
@@ -248,19 +239,7 @@ func _apply_view(forward: Vector3, look_yaw: float = 0.0) -> void:
 	_back_offset = back - float(settings["back"])
 	var right := forward.cross(Vector3.UP).normalized()
 	global_position = _target.global_position - forward * back + right * _lateral_offset + Vector3.UP * float(settings["height"])
-	var direction := forward
-	if not bool(settings["look_ahead"]):
-		direction = (_target.global_position + Vector3.UP * LOOK_TARGET_HEIGHT_M - global_position).normalized()
-	var yaw := (_yaw_offset if bool(settings["look_ahead"]) else 0.0) + look_yaw
-	if absf(yaw) > 0.0001:
-		direction = (Basis(Vector3.UP, yaw) * direction).normalized()
+	var direction := (_target.global_position + Vector3.UP * LOOK_TARGET_HEIGHT_M - global_position).normalized()
 	# 真下を見るとき（上空で真上に来たとき）でも、向きが決まるようにする。
 	var up := Vector3.UP if absf(direction.dot(Vector3.UP)) < 0.999 else forward
 	look_at(global_position + direction, up)
-
-
-## 一人称のときは、自分の体が視界をふさがないように、体だけ隠す。
-func _set_own_body_visible(shown: bool) -> void:
-	var body := _target.get_node_or_null("Body") as Node3D
-	if body != null and body.visible != shown:
-		body.visible = shown
