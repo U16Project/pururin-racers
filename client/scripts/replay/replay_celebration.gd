@@ -39,9 +39,10 @@ func update(race: Node3D, at: float, over: bool) -> void:
 		for particle: GPUParticles3D in strip.get_children():
 			particle.preprocess = age
 
-func set_playing(playing: bool) -> void:
+## 紙吹雪の速さ。VTRの再生速度に合わせる（0＝止める）。
+func set_speed(scale: float) -> void:
 	if not is_instance_valid(_root):
 		return
 	for strip in _root.get_children():
 		for particle: GPUParticles3D in strip.get_children():
-			particle.speed_scale = 1.0 if playing else 0.0
+			particle.speed_scale = scale

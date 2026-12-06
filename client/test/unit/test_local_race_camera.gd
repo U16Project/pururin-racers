@@ -3,13 +3,14 @@ extends GutTest
 const LocalRaceCamera := preload("res://scripts/local_race_camera.gd")
 
 
-func test_views_cycle_through_all_six_and_return_to_the_default() -> void:
+func test_views_cycle_through_all_three_and_return_to_the_default() -> void:
 	var view := LocalRaceCamera.View.DEFAULT
 	var seen := [view]
 	for _i in LocalRaceCamera.VIEW_ORDER.size() - 1:
 		view = LocalRaceCamera.next_view(view)
 		seen.append(view)
-	assert_eq(seen, [LocalRaceCamera.View.DEFAULT, LocalRaceCamera.View.FAR, LocalRaceCamera.View.FRONT, LocalRaceCamera.View.SIDE, LocalRaceCamera.View.OVERHEAD, LocalRaceCamera.View.FIRST_PERSON])
+	assert_eq(seen, [LocalRaceCamera.View.DEFAULT, LocalRaceCamera.View.FAR, LocalRaceCamera.View.OVERHEAD])
+	assert_eq(LocalRaceCamera.VIEW_NAMES.values(), ["通常視点", "遠め視点", "上方視点"])
 	for expected: int in LocalRaceCamera.View.values():
 		assert_true(expected in seen)
 	assert_eq(LocalRaceCamera.next_view(view), LocalRaceCamera.View.DEFAULT)
@@ -17,10 +18,8 @@ func test_views_cycle_through_all_six_and_return_to_the_default() -> void:
 
 func test_view_settings_match_the_intended_shapes() -> void:
 	var settings: Dictionary = LocalRaceCamera.VIEW_SETTINGS
-	# 遠距離は、デフォルトより後ろ。一人称は距離0で、まっすぐ前を見る。上空は、ほかの視点より高い。
+	# 遠めは、通常より後ろ。上方は、ほかの視点より高い。
 	assert_gt(float(settings[LocalRaceCamera.View.FAR]["back"]), float(settings[LocalRaceCamera.View.DEFAULT]["back"]))
-	assert_eq(float(settings[LocalRaceCamera.View.FIRST_PERSON]["back"]), 0.0)
-	assert_true(bool(settings[LocalRaceCamera.View.FIRST_PERSON]["look_ahead"]))
 	for view in settings:
 		if view != LocalRaceCamera.View.OVERHEAD:
 			assert_gt(float(settings[LocalRaceCamera.View.OVERHEAD]["height"]), float(settings[view]["height"]))
@@ -35,7 +34,7 @@ func test_look_yaw_follows_the_stick_direction_all_the_way_around() -> void:
 	assert_almost_eq(LocalRaceCamera.look_yaw_from_stick(Vector2(0.7, -0.7)), PI * 0.25, 0.0001)
 
 
-func test_camera_follows_the_target_and_hides_the_body_only_in_first_person() -> void:
+func test_camera_follows_the_target_and_never_hides_the_body() -> void:
 	var target := Node3D.new()
 	var body := MeshInstance3D.new()
 	body.name = "Body"
@@ -49,12 +48,10 @@ func test_camera_follows_the_target_and_hides_the_body_only_in_first_person() ->
 	var default_settings: Dictionary = LocalRaceCamera.VIEW_SETTINGS[LocalRaceCamera.View.DEFAULT]
 	assert_almost_eq(camera.global_position.y, float(default_settings["height"]), 0.0001)
 	assert_almost_eq(camera.global_position.z, float(default_settings["back"]), 0.0001)
-	assert_true(body.visible)
-	camera.call("_set_view", LocalRaceCamera.View.FIRST_PERSON)
-	assert_false(body.visible)
-	assert_almost_eq(camera.global_position.z, 0.0, 0.0001)
-	camera.call("_set_view", LocalRaceCamera.View.OVERHEAD)
-	assert_true(body.visible)
+	# どの視点でも、自分の体は隠さない。
+	for view: int in LocalRaceCamera.VIEW_ORDER:
+		camera.call("_set_view", view)
+		assert_true(body.visible)
 
 
 ## ゴールしたかどうかを答えるだけの、仮の走者。
@@ -113,11 +110,6 @@ func test_after_the_goal_the_camera_moves_to_the_front_at_the_same_distance() ->
 	var far: Dictionary = LocalRaceCamera.VIEW_SETTINGS[LocalRaceCamera.View.FAR]
 	assert_almost_eq(camera.global_position.z, -float(far["back"]), 0.0001)
 	assert_almost_eq(camera.global_position.y, float(far["height"]), 0.0001)
-	# 一人称は、回り込まない（前を見たまま。自分の体は隠す）。
-	camera.call("_set_view", LocalRaceCamera.View.FIRST_PERSON)
-	assert_almost_eq(camera.global_position.z, 0.0, 0.0001)
-	assert_lt((-camera.global_transform.basis.z).z, 0.0)
-	assert_false((target.get_node("Body") as Node3D).visible)
 
 
 
@@ -130,7 +122,7 @@ func _look_key(key: Key, pressed: bool) -> void:
 	Input.flush_buffered_events()
 
 
-func test_keyboard_look_directions_release_and_first_person() -> void:
+func test_keyboard_look_directions_and_release() -> void:
 	var target := Node3D.new()
 	add_child_autofree(target)
 	var camera := Camera3D.new()
@@ -155,15 +147,6 @@ func test_keyboard_look_directions_release_and_first_person() -> void:
 	camera.call("_apply")
 	var settings: Dictionary = LocalRaceCamera.VIEW_SETTINGS[LocalRaceCamera.View.DEFAULT]
 	assert_true(camera.global_position.is_equal_approx(Vector3(0.0, float(settings["height"]), float(settings["back"]))))
-	camera.call("_set_view", LocalRaceCamera.View.FIRST_PERSON)
-	var original_position := camera.global_position
-	_look_key(KEY_W, true)
-	camera.call("_apply")
-	assert_true(camera.global_position.is_equal_approx(original_position))
-	assert_true((-camera.global_basis.z).is_equal_approx(Vector3.BACK))
-	_look_key(KEY_W, false)
-	camera.call("_apply")
-	assert_true((-camera.global_basis.z).is_equal_approx(Vector3.FORWARD))
 
 
 func test_shift_suppresses_keyboard_look_and_keeps_adjustment() -> void:
@@ -194,15 +177,14 @@ func _camera_for(target: Node3D) -> Camera3D:
 	return camera
 
 
-func test_front_side_and_overhead_positions_use_the_view_settings() -> void:
+func test_far_and_overhead_positions_use_the_view_settings() -> void:
 	var target := _finishing_target()
 	target.position = Vector3(4.0, 1.0, 8.0)
 	var camera := _camera_for(target)
-	for view: int in [LocalRaceCamera.View.FRONT, LocalRaceCamera.View.SIDE, LocalRaceCamera.View.OVERHEAD]:
+	for view: int in [LocalRaceCamera.View.FAR, LocalRaceCamera.View.OVERHEAD]:
 		camera.call("_set_view", view)
 		var settings: Dictionary = LocalRaceCamera.VIEW_SETTINGS[view]
-		var forward := Basis(Vector3.UP, float(settings.get("angle", 0.0))) * Vector3.FORWARD
-		var expected := target.position - forward * float(settings["back"]) + Vector3.UP * float(settings["height"])
+		var expected := target.position - Vector3.FORWARD * float(settings["back"]) + Vector3.UP * float(settings["height"])
 		assert_true(camera.position.is_equal_approx(expected))
 		var direction := (target.position + Vector3.UP * LocalRaceCamera.LOOK_TARGET_HEIGHT_M - expected).normalized()
 		assert_true((-camera.basis.z).is_equal_approx(direction))
@@ -251,15 +233,11 @@ func test_follow_neighbors_wrap_and_use_the_current_order() -> void:
 	assert_eq(LocalRaceCamera.adjacent_target([], b, 1), b)
 
 
-func test_follow_switch_restores_body_and_applies_the_new_goal_time_immediately() -> void:
+func test_follow_switch_applies_the_new_goal_time_immediately() -> void:
 	var a := _finishing_target()
 	var b := _finishing_target()
 	var camera := _camera_for(a)
-	camera.call("_set_view", LocalRaceCamera.View.FIRST_PERSON)
-	assert_false((a.get_node("Body") as Node3D).visible)
 	camera.call("set_follow_target", b)
-	assert_true((a.get_node("Body") as Node3D).visible)
-	assert_false((b.get_node("Body") as Node3D).visible)
 	b.set("finished", true)
 	var elapsed := LocalRaceCamera.GOAL_VIEW_DELAY_S + LocalRaceCamera.GOAL_SWING_SECONDS
 	camera.call("set_follow_target", b, elapsed)
@@ -272,7 +250,7 @@ func test_follow_switch_restores_body_and_applies_the_new_goal_time_immediately(
 	assert_true(camera.position.is_equal_approx(a.position + Vector3(0.0, float(settings["height"]), float(settings["back"]))))
 
 
-func test_turn_orbits_the_target_and_first_person_turns_only_the_head() -> void:
+func test_turn_orbits_the_target_and_both_triggers_reset() -> void:
 	var target := _finishing_target()
 	var camera := _camera_for(target)
 	var delta := 0.5
@@ -284,15 +262,10 @@ func test_turn_orbits_the_target_and_first_person_turns_only_the_head() -> void:
 		var angle := (turn.y - turn.x) * float(camera.get("chase_turn_speed")) * delta
 		var expected := -(Basis(Vector3.UP, angle) * Vector3.FORWARD) * float(settings["back"]) + Vector3.UP * float(settings["height"])
 		assert_true(camera.position.is_equal_approx(expected))
-	camera.call("_set_view", LocalRaceCamera.View.FIRST_PERSON)
-	var head_position := camera.position
-	camera.call("apply_turn", Vector2(1.0, 0.0), delta)
-	camera.call("_apply")
-	assert_true(camera.position.is_equal_approx(head_position))
 	camera.call("apply_turn", Vector2.ONE, delta)
 	camera.call("_apply")
-	assert_eq(camera.get("view"), LocalRaceCamera.View.FIRST_PERSON)
-	assert_true((-camera.basis.z).is_equal_approx(Vector3.FORWARD))
+	var plain: Dictionary = LocalRaceCamera.VIEW_SETTINGS[LocalRaceCamera.View.DEFAULT]
+	assert_true(camera.position.is_equal_approx(Vector3(0.0, float(plain["height"]), float(plain["back"]))))
 
 
 func test_keyboard_and_shoulders_share_follow_selection_and_turn_controls() -> void:
@@ -338,7 +311,7 @@ func test_reset_returns_default_even_after_the_goal_orbit() -> void:
 	var camera := _camera_for(target)
 	target.set("finished", true)
 	camera.call("advance_goal_view", LocalRaceCamera.GOAL_VIEW_DELAY_S + LocalRaceCamera.GOAL_SWING_SECONDS)
-	camera.call("_set_view", LocalRaceCamera.View.SIDE)
+	camera.call("_set_view", LocalRaceCamera.View.OVERHEAD)
 	camera.call("apply_turn", Vector2(1.0, 0.0), 0.5)
 	var event := InputEventJoypadButton.new()
 	event.pressed = true

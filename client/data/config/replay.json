@@ -5,5 +5,15 @@
   "after_result_s": 3.0,
   "retention_days": 14,
   "seek_s": 5.0,
-  "warmup_s": 2.0
+  "warmup_s": 2.0,
+  "speeds": [
+    0.25,
+    0.5,
+    1,
+    2,
+    4
+  ],
+  "hold_s": 0.4,
+  "scan_speed": 8.0,
+  "toast_s": 1.5
 }

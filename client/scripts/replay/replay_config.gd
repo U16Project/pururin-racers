@@ -9,7 +9,12 @@ const RANGES := {
 	"retention_days": [1.0, 3650.0],
 	"seek_s": [0.01, 60.0],
 	"warmup_s": [0.0, 10.0],
+	"hold_s": [0.05, 5.0],
+	"scan_speed": [1.0, 60.0],
+	"toast_s": [0.1, 10.0],
 }
+## 再生速度の段の、1つずつの範囲。
+const SPEED_RANGE := [0.05, 16.0]
 static var _cached: Dictionary = {}
 static var _attempted := false
 static var last_error := ""
@@ -38,8 +43,20 @@ static func validate(data: Variant) -> PackedStringArray:
 			errors.append("%s: 範囲外です" % key)
 	if not data.get("game_version") is String or str(data.get("game_version", "")).is_empty():
 		errors.append("game_version: 空でない文字が必要です")
+	var speeds: Variant = data.get("speeds")
+	if not speeds is Array or (speeds as Array).is_empty():
+		errors.append("speeds: 数値の並びが必要です")
+	else:
+		var previous := 0.0
+		for speed: Variant in speeds:
+			if not (speed is float or speed is int) or not is_finite(float(speed)) or speed < SPEED_RANGE[0] or speed > SPEED_RANGE[1] or float(speed) <= previous:
+				errors.append("speeds: 範囲内の数を、小さい順に並べてください")
+				break
+			previous = float(speed)
+		if not (speeds as Array).any(func(speed: Variant) -> bool: return (speed is float or speed is int) and is_equal_approx(float(speed), 1.0)):
+			errors.append("speeds: 1（ふつうの速さ）が必要です")
 	for key in data:
-		if not RANGES.has(key) and key != "game_version":
+		if not RANGES.has(key) and key != "game_version" and key != "speeds":
 			errors.append("%s: 未知の設定項目です" % key)
 	if data.has("retention_days") and (data.retention_days is float or data.retention_days is int) and float(data.retention_days) != floorf(float(data.retention_days)):
 		errors.append("retention_days: 整数が必要です")
@@ -56,6 +73,13 @@ static func values() -> Dictionary:
 			_cached = result.data
 			_cached.make_read_only()
 	return _cached
+
+## 再生速度の段。
+static func speeds() -> Array:
+	var data := values()
+	assert(not data.is_empty(), last_error)
+	return (data["speeds"] as Array).map(func(speed: Variant) -> float: return float(speed))
+
 
 static func number(key: String) -> float:
 	var data := values()

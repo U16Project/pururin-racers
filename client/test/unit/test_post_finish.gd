@@ -273,7 +273,7 @@ func test_only_the_players_pururin_has_a_ground_marker_under_it() -> void:
 		var marker := runner.get_node_or_null("PlayerGroundMarker") as MeshInstance3D
 		if runner == player:
 			assert_not_null(marker)
-			# 足元の、地面のすぐ上。体（半径0.75m）より外に、輪がある。体の中の節ではないので、一人称でも消えない。
+			# 足元の、地面のすぐ上。体（半径0.75m）より外に、輪がある。体の中の節ではない。
 			assert_almost_eq(marker.position.y, PlayerGroundMarker.HEIGHT_M, 0.0001)
 			assert_gt(PlayerGroundMarker.RING_INNER_M, 0.75)
 			var bounds := marker.mesh.get_aabb()
