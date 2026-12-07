@@ -393,13 +393,15 @@ func _ready() -> void:
 	$UI.add_child(_start_notch_hint)
 	if _replay:
 		_start_replay()
+		# 導入（レース場 → パドック → ゲートイン）は、記録した出走表から作り直して見せる。
+		# 導入の間は、VTR操作盤を出さない（上の見出しと重なるので。とばすのは、導入の案内の A）。
+		RaceAudio.play_race_entry()
+		_replay_panel.call("set_panel_visible", false)
+		_start_pre_race_show()
 		return
-	if not _online_view and not _is_online_host():
-		if ReplayConfig.values().is_empty():
-			_replay_error(ReplayConfig.last_error)
-			return
-		for error in ReplayTape.prune(Time.get_unix_time_from_system()):
-			push_error(error)
+	if not _is_online_host() and ReplayConfig.values().is_empty():
+		_replay_error(ReplayConfig.last_error)
+		return
 	RaceAudio.play_race_entry()
 	# 画面のある所では、スタート前の見せ方から（画面の無いサーバー・ラボで走らせるときは、出さない）。
 	if not _is_online_host():
@@ -527,18 +529,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	# ゲートインの間は、Y で出走表を出し入れする。
 	if _is_showing_pre_race() and is_instance_valid(_gate_in_list) and not _paused and RaceControllerInput.is_face_pressed(event, JOY_BUTTON_Y):
 		viewport.set_input_as_handled()
-		# 隠すとカーソルが外れるので、出し直したら、隠す前の行へ戻す。
-		if _gate_in_list.visible:
-			var focused := viewport.gui_get_focus_owner()
-			_gate_in_list_focus = weakref(focused) if focused != null and _gate_in_list.is_ancestor_of(focused) else null
-			_gate_in_list.visible = false
-		else:
-			_gate_in_list.visible = true
-			var saved: Control = _gate_in_list_focus.get_ref() if _gate_in_list_focus != null else null
-			if is_instance_valid(saved) and saved.is_visible_in_tree():
-				saved.grab_focus()
-			else:
-				_gate_in_list.call("focus_first")
+		_toggle_gate_in_list()
 		return
 	# オフラインでは、スタート前の見せ方を A・Enter で飛ばせる（準備が終わっていなければ、並んだ所で待つ）。
 	# パドックで出走表を待っている間は、A は出走表の決定なので飛ばさない。レース場の全景なら、飛ばしてパドックへ。
@@ -656,6 +647,8 @@ func _process(_delta: float) -> void:
 	if _online_view:
 		_send_online_ready_when_prepared()
 		_process_online_view(_delta)
+		if _replay_recording:
+			call_deferred("_capture_replay_tick", _delta)
 		return
 	# ゆっくりの戻しは、一時停止中でも進める（止めたまま、ゆっくりが残らないように）。
 	_celebration.advance(_delta)
@@ -746,11 +739,12 @@ func _start_pre_race_show() -> void:
 	show.name = "PreRaceShow"
 	add_child(show)
 	show.may_finish = func() -> bool: return _online_hold_released if _online_view else not _is_preparing()
-	show.is_paused = func() -> bool: return _paused
+	# VTRの START のメニューを開いている間も、導入を止める。
+	show.is_paused = func() -> bool: return _paused or (_replay_panel != null and bool(_replay_panel.call("is_menu_open")))
 	show.player_runner = _player
 	show.online = _online_view
 	var goal := _track.get_node_or_null(GoalVisual.ROOT_NAME) as Node3D
-	show.begin(_track, _race_route, _runners, $UI, _camera, race_label(), goal.global_position if goal != null else _track.global_position)
+	show.begin(_track, _race_route, _runners, $UI, _camera, _pre_race_label(), goal.global_position if goal != null else _track.global_position)
 	# 見せ方の間は、ノッチを動かせない（パドックの出走表の上下などが、レースに届かないように）。
 	if _player != null:
 		_player.set("pre_start_input", false)
@@ -759,13 +753,20 @@ func _start_pre_race_show() -> void:
 		# レースの画面に替わったら、番号のゲートはすぐ片づける（スタートの前を、すっきり見せる）。
 		_start_gate.clear_after_start(0.0)
 		if _player != null:
-			_player.set("pre_start_input", true))
+			_player.set("pre_start_input", true)
+		# VTR：導入が終わったら、記録のはじめ（後ろからの画面）から再生する。
+		if _replay:
+			_apply_replay_display()
+			_replay_playing = true
+			_seek_replay(0.0)
+		# 記録は、後ろからの画面に替わった所から（入場の待ち → カウントダウン → レース）。
+		elif _records_replay():
+			_begin_replay_recording())
 	_pre_race_show = show
 	show.hold_paddock = _paddock_mode in [RaceScenePreload.PADDOCK_OFFLINE, RaceScenePreload.PADDOCK_FREE_WAIT]
 	_free_waiting = _paddock_mode == RaceScenePreload.PADDOCK_FREE_WAIT
 	if _free_waiting:
 		# 出走者が決まるまで、自分のぷるりんだけでパドックを歩いて待つ。
-		show.paddock_cards = false
 		_free_wait_started_msec = Time.get_ticks_msec()
 		_free_wait_guide = MenuStyle.label("B・Esc：やめてロビーへ", 18)
 		_free_wait_guide.name = "FreeWaitGuide"
@@ -779,8 +780,10 @@ func _start_pre_race_show() -> void:
 		show.paddock_entered.connect(_open_free_waiting_paddock)
 	elif _online_view:
 		# オンライン：同じパドックの出走表とステータスを、見るだけで重ねる（進めるのはサーバー。決まった秒数で先へ進む）。
-		show.paddock_cards = false
 		show.paddock_entered.connect(_open_online_paddock)
+	elif _replay:
+		# VTR：レースのときと同じパドックの出走表とステータスを、記録した出走表で、見るだけで重ねる（決まった秒数で先へ進む）。
+		show.paddock_entered.connect(_open_replay_paddock)
 	show.paddock_left.connect(_close_paddock_overlay)
 	show.gate_in_entered.connect(_open_gate_in_list)
 	show.finished.connect(_close_gate_in_list)
@@ -921,6 +924,27 @@ func _open_online_paddock(options: Dictionary = {}) -> void:
 	_pre_race_show.call("focus_gate", int(overlay.get("shown_gate")))
 
 
+## ゲートインの出走表を、出し入れする。隠すとカーソルが外れるので、出し直したら、隠す前の行へ戻す。
+func _toggle_gate_in_list() -> void:
+	if _gate_in_list.visible:
+		var focused := get_viewport().gui_get_focus_owner()
+		_gate_in_list_focus = weakref(focused) if focused != null and _gate_in_list.is_ancestor_of(focused) else null
+		_gate_in_list.visible = false
+	else:
+		_gate_in_list.visible = true
+		var saved: Control = _gate_in_list_focus.get_ref() if _gate_in_list_focus != null else null
+		if is_instance_valid(saved) and saved.is_visible_in_tree():
+			saved.grab_focus()
+		else:
+			_gate_in_list.call("focus_first")
+
+
+## VTRのパドック：記録した出走表で、見るだけ。A は重ねた画面で使わず、導入をとばすのに使う。
+func _open_replay_paddock() -> void:
+	var header: Dictionary = _replay_tape.data["header"]
+	_open_online_paddock({"recorded_entries": header["entries"], "recorded_user_gate": int(header["user_gate"]), "accept_passes": true})
+
+
 ## ゲートインの間：出走表とステータスを、見るだけで重ねる（はじめは出しておき、Y で出し入れ）。
 ## オンラインでは、パドックでほかの人を待つ間に見られないことがあるので、ここでも見られるようにする。
 func _open_gate_in_list() -> void:
@@ -930,6 +954,10 @@ func _open_gate_in_list() -> void:
 	overlay.set("read_only", true)
 	overlay.set("show_soon", false)
 	overlay.set("accept_passes", true)
+	# VTR：記録した出走表で出す。
+	if _replay:
+		overlay.set("recorded_entries", _replay_tape.data["header"]["entries"])
+		overlay.set("recorded_user_gate", int(_replay_tape.data["header"]["user_gate"]))
 	overlay.name = "GateInList"
 	$UI.add_child(overlay)
 	_gate_in_list = overlay
@@ -956,6 +984,9 @@ func _is_in_paddock_overlay() -> bool:
 ## 何のレースか（スタート前の見せ方の上の帯に出す）。kind＝遊び方の札、tags＝ルームの種類・本戦の段階の札（[文字, 色]）、
 ## title＝ルーム名・部屋名（オフラインは区分）と距離。
 func race_label() -> Dictionary:
+	# VTRは、記録したときの名前（ルーム名・準決勝などの札も）。
+	if _replay:
+		return (RaceSession.replay_data["header"]["label"] as Dictionary).duplicate(true)
 	var distance := "%dm" % int(_race_distance_m)
 	var category := LocalRaceMath.Config.distance_name(_race_distance_m)
 	if not _online_view:
@@ -974,6 +1005,14 @@ func race_label() -> Dictionary:
 	if not stage.is_empty():
 		tags.append([stage, COLOR_KIND_ONLINE])
 	return {"kind": ["オンラインフリー対戦", COLOR_KIND_ONLINE], "tags": tags, "title": "%s　%s" % [room_name, distance]}
+
+
+## スタート前の見せ方の上の帯に出す名前。VTRは、見ているのがVTRと分かるよう、「VTR観戦」の札を先頭に足す（レース中の右上の札には出さない）。
+func _pre_race_label() -> Dictionary:
+	var label := race_label()
+	if _replay:
+		(label["tags"] as Array).push_front(["VTR観戦", MenuStyle.COLOR_ACCENT])
+	return label
 
 
 ## スタート前の見せ方の途中か。
@@ -1003,8 +1042,8 @@ func _begin_start_countdown() -> void:
 	_countdown_label.visible = false
 	_start_countdown_view.call("show_count", _start_countdown_remaining)
 	RaceAudio.play_countdown_start()
-	if not _online_view and not _is_online_host():
-		_begin_replay_recording()
+	if _replay_recording:
+		_replay_tape.data["events"].append({"t": _replay_clock, "kind": "countdown"})
 
 
 ## 接触か押し合いが始まった瞬間だけ鳴らす。続いているあいだは、重ねて鳴らさない。
@@ -1099,6 +1138,9 @@ func _spawn_field() -> void:
 	for i in entries.size():
 		var entry: Dictionary = entries[i]
 		var pururin: Dictionary = entry["pururin"].duplicate(true) if _replay else PururinRosterConfig.pururin_by_id(str(entry["id"])).duplicate(true)
+		# VTRの導入（パドックの体の写し）も、記録した見た目で作る。
+		if _replay:
+			pururin["look"] = (entry["look"] as Dictionary).duplicate(true)
 		# オンラインで同じプルが何体もいるときは、走者ごとの番号（runner_id）で見分ける。
 		var runner_id := str(entry.get("runner_id", entry["id"]))
 		pururin["id"] = runner_id
@@ -1264,9 +1306,15 @@ func _apply_online_state(data: Dictionary) -> void:
 		_countdown_label.text = "みんなの準備を待っています…"
 		_online_countdown_shown = false
 	elif float(data["countdown"]) > 0.0:
+		_start_countdown_remaining = float(data["countdown"])
 		if not _online_countdown_shown:
 			_online_countdown_shown = true
 			RaceAudio.play_countdown_start()
+			# VTR：カウントダウンを数えている印と、始まりのできごと。
+			if not _countdown_begun:
+				_countdown_begun = true
+				if _replay_recording:
+					_replay_tape.data["events"].append({"t": _replay_clock, "kind": "countdown"})
 		_countdown_label.visible = false
 		_start_countdown_view.call("show_count", float(data["countdown"]))
 	else:
@@ -2476,6 +2524,12 @@ func _retry_same_race() -> void:
 func _return_to_race_select() -> void:
 	if _replay:
 		RaceSession.replay_data = {}
+		# VTR観戦の一覧から見たときは、一覧へ戻る。
+		if not RaceSession.replay_return_scene.is_empty():
+			var back := RaceSession.replay_return_scene
+			RaceSession.replay_return_scene = ""
+			get_tree().change_scene_to_file(back)
+			return
 	else:
 		_celebration.stop()
 	if _online_view:
@@ -2504,7 +2558,27 @@ func _replay_frame() -> Dictionary:
 	var states: Array = []
 	for runner in _runners:
 		states.append(runner.call("get_online_state"))
-	return {"t": _replay_clock, "elapsed": _race_elapsed, "countdown": _start_countdown_remaining, "started": _race_started, "over": _race_over, "gate_shown": _start_gate.is_out(), "start_marker_shown": _start_marker.visible, "runners": states}
+	return {"t": _replay_clock, "elapsed": _race_elapsed, "counting": _countdown_begun, "countdown": _start_countdown_remaining, "started": _race_started, "over": _race_over, "gate_shown": _start_gate.is_out(), "start_marker_shown": _start_marker.visible, "runners": states}
+
+
+## 自分のレースを記録するか（オフラインは全部、オンラインは自分が走るときだけ。サーバーは記録しない）。
+func _records_replay() -> bool:
+	return not _is_online_host() and (not _online_view or _player != null)
+
+
+## VTRの一覧に出す見出し：日時・レースの名前・自分の子と順位・1着のタイム。
+func _replay_summary() -> Dictionary:
+	var label := race_label()
+	var summary := {"format_version": ReplayTape.FORMAT_VERSION, "game_version": _replay_tape.data["game_version"], "created_unix": _replay_tape.data["created_unix"],
+		"kind": label["kind"][0], "kind_color": label["kind"][1], "title": label["title"], "field_size": _runners.size(),
+		"pururin": str(_player.get("display_name")) if _player != null else "", "place": -1, "winner_time": "", "finished": false}
+	for row: Dictionary in _replay_tape.data["results"]:
+		summary["finished"] = true
+		if int(row["place"]) == 1:
+			summary["winner_time"] = str(row["time_text"])
+		if bool(row["player"]):
+			summary["place"] = int(row["place"])
+	return summary
 
 
 func _begin_replay_recording() -> void:
@@ -2516,7 +2590,10 @@ func _begin_replay_recording() -> void:
 		entries[i]["pururin"] = (runner.get("_pururin") as Dictionary).duplicate(true)
 		entries[i]["trainer_name"] = entries[i]["pururin"]["trainer_name"]
 		entries[i]["look"] = PururinLookConfig.look_for(str(entries[i]["id"])).duplicate(true)
-	var header := {"entries": entries, "user_gate": RaceSession.user_slot(), "distance_m": _race_distance_m, "course": CourseBuilder.load_layout(), "look_config": PururinLookConfig.values().duplicate(true), "course_only": RaceSession.is_course_only()}
+		# オンラインの人の枠には、CPUのトレーナーが無い（導入の紹介の札は、絵なしで名前だけ）。
+		entries[i]["trainer_id"] = str(entries[i].get("trainer_id", ""))
+	var user_gate := int(_player.get("gate_index")) if _online_view else RaceSession.user_slot()
+	var header := {"entries": entries, "user_gate": user_gate, "distance_m": _race_distance_m, "course": CourseBuilder.load_layout(), "look_config": PururinLookConfig.values().duplicate(true), "course_only": RaceSession.is_course_only(), "label": race_label()}
 	_replay_tape.start(header, _replay_frame())
 	_replay_path = ReplayTape.FOLDER.path_join("%d-%d.vtr" % [int(Time.get_unix_time_from_system()), Time.get_ticks_usec()])
 	_replay_recording = true
@@ -2541,11 +2618,14 @@ func _capture_replay_tick(delta: float) -> void:
 func _save_replay() -> void:
 	_replay_recording = false
 	_replay_tape.finish()
-	var result: Dictionary = _replay_tape.save_file(_replay_path)
+	var result: Dictionary = _replay_tape.save_file(_replay_path, _replay_summary())
 	if result.has("error"):
 		_replay_button.text = "VTRの保存に失敗"
 		push_error(str(result["error"]))
 		return
+	# 手元には、新しいほうから決めた件数だけ残す。
+	for error in ReplayTape.prune(int(ReplayConfig.number("keep_max"))):
+		push_error(error)
 	_replay_button.text = "VTRを見る"
 	_replay_button.disabled = false
 	print("VTR %dm: 圧縮前 %d bytes / 圧縮後 %d bytes (%s)" % [int(_race_distance_m), result["raw_bytes"], result["compressed_bytes"], _replay_path])
@@ -2566,6 +2646,21 @@ func _replay_error(message: String) -> void:
 	_hud_label.text = message
 	_hud_label.visible = true
 	set_process(false)
+
+
+## VTR：START のメニューの「パドックへ戻る」。導入のはじめ（レース場）から見せ直す（導入の途中でも、再生の途中でも）。
+func _back_to_replay_paddock() -> void:
+	if _is_showing_pre_race():
+		_pre_race_show.call("finish_now")
+	_replay_playing = false
+	_replay_hold_dir = 0
+	RaceAudio.stop_race_oneshots()
+	RaceAudio.stop_heartbeat()
+	_seek_replay(0.0)
+	_close_gate_in_list()
+	RaceAudio.play_race_entry()
+	_replay_panel.call("set_panel_visible", false)
+	_start_pre_race_show()
 
 
 func _start_replay() -> void:
@@ -2612,27 +2707,42 @@ func _replay_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 			_return_to_race_select()
 		return
-	# 終わる確認の窓が開いている間は、窓の操作だけ。
-	if _replay_panel.call("is_quit_open"):
+	# START のメニューが開いている間は、メニューの操作だけ（B・START で閉じて、そのまま続ける）。
+	if _replay_panel.call("is_menu_open"):
 		if event is InputEventMouse:
 			return
 		get_viewport().set_input_as_handled()
-		if RaceControllerInput.is_cancel_pressed(event):
-			_replay_panel.call("close_quit")
+		if RaceControllerInput.is_cancel_pressed(event) or RaceControllerInput.is_menu_pressed(event):
+			_replay_panel.call("close_menu")
 		elif RaceControllerInput.is_accept_pressed(event):
-			_replay_panel.call("press_quit_focus")
-		elif _replay_pressed(event, JOY_BUTTON_DPAD_LEFT, KEY_LEFT):
-			_replay_panel.call("move_quit_focus", -1)
-		elif _replay_pressed(event, JOY_BUTTON_DPAD_RIGHT, KEY_RIGHT):
-			_replay_panel.call("move_quit_focus", 1)
+			_replay_panel.call("press_menu_focus")
+		elif _replay_pressed(event, JOY_BUTTON_DPAD_UP, KEY_UP):
+			_replay_panel.call("move_menu_focus", -1)
+		elif _replay_pressed(event, JOY_BUTTON_DPAD_DOWN, KEY_DOWN):
+			_replay_panel.call("move_menu_focus", 1)
 		return
-	if RaceControllerInput.is_cancel_pressed(event):
+	# START：観戦をやめる・パドックへ戻る・再生を続ける を選ぶメニュー（導入の間も開ける）。
+	if RaceControllerInput.is_menu_pressed(event):
 		get_viewport().set_input_as_handled()
 		_replay_hold_dir = 0
 		RaceAudio.stop_race_oneshots()
 		RaceAudio.stop_heartbeat()
-		_replay_panel.call("open_quit", _return_to_race_select)
-	elif RaceControllerInput.is_accept_pressed(event):
+		_replay_panel.call("open_menu", _back_to_replay_paddock, _return_to_race_select)
+		return
+	# 導入の間：A で次の場面へ（パドックからは、ゲートインへ。とばさない）。ほかの再生の操作は、導入が終わってから。
+	if _is_showing_pre_race():
+		if RaceControllerInput.is_accept_pressed(event):
+			get_viewport().set_input_as_handled()
+			if _pre_race_show.call("is_in_paddock"):
+				_pre_race_show.call("release_paddock")
+			else:
+				_pre_race_show.call("skip")
+		elif is_instance_valid(_gate_in_list) and RaceControllerInput.is_face_pressed(event, JOY_BUTTON_Y):
+			# ゲートインの間は、レースのときと同じく Y で出走表を出し入れ（X のトレーナー・ぷるりんの切替は、出走表が受ける）。
+			get_viewport().set_input_as_handled()
+			_toggle_gate_in_list()
+		return
+	if RaceControllerInput.is_accept_pressed(event):
 		get_viewport().set_input_as_handled()
 		_replay_playing = not _replay_playing
 		if not _replay_playing:
@@ -2679,7 +2789,10 @@ func _apply_replay_display() -> void:
 
 
 func _process_replay(delta: float) -> void:
-	var direction := 0 if _replay_panel.call("is_quit_open") else _replay_held_direction()
+	# 導入の間は、VTRの時計を進めない（見せ方が自分で進む）。
+	if _is_showing_pre_race():
+		return
+	var direction := 0 if _replay_panel.call("is_menu_open") else _replay_held_direction()
 	var scanning := false
 	if direction != 0:
 		if direction != _replay_hold_dir:
@@ -2698,7 +2811,7 @@ func _process_replay(delta: float) -> void:
 		else:
 			_seek_replay(_replay_clock + step * ReplayConfig.number("seek_s"))
 	var particle_speed := 0.0
-	if _replay_panel.call("is_quit_open"):
+	if _replay_panel.call("is_menu_open"):
 		pass
 	elif scanning:
 		RaceAudio.stop_race_oneshots()
@@ -2746,6 +2859,9 @@ func _process_replay(delta: float) -> void:
 
 
 func _play_replay_event(event: Dictionary) -> void:
+	if str(event["kind"]) == "countdown":
+		RaceAudio.play_countdown_start()
+		return
 	var watched := _hud_runner()
 	if watched == null or str(watched.call("get_snapshot")["id"]) != str(event["id"]):
 		return
@@ -2766,12 +2882,17 @@ func _apply_replay_frame(at: float, delta: float) -> void:
 	var gate := _track.get_node(StartGate.ROOT_NAME) as Node3D
 	gate.visible = bool(frame["gate_shown"])
 	_start_marker.visible = bool(frame["start_marker_shown"])
-	_start_countdown_view.call("hide_all")
-	if not _race_started:
-		_start_countdown_view.call("show_count", float(frame["countdown"]))
-	elif _race_elapsed < StartCountdown.START_SECONDS:
+	# カウントダウンの数字と START! は、記録の時刻に合わせて出す（数字の出てからの秒数も合わせる。毎コマ出し直すと、数字が透明のままになる）。
+	_start_countdown_view.set("top_limit", _replay_panel.call("bottom_edge"))
+	if not _race_started and bool(frame["counting"]):
+		var left := float(frame["countdown"])
+		_start_countdown_view.call("show_count", left)
+		_start_countdown_view.set("_count_time", ceilf(left) - left)
+	elif _race_started and _race_elapsed < StartCountdown.START_SECONDS:
 		_start_countdown_view.call("show_start")
 		_start_countdown_view.set("_start_time", _race_elapsed)
+	else:
+		_start_countdown_view.call("hide_all")
 	_result_panel.visible = _race_over
 	if _race_over:
 		_result_board.call("set_rows", _replay_tape.data["results"])

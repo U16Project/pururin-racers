@@ -6,7 +6,7 @@ const RANGES := {
 	"schema_version": [1.0, 1.0],
 	"sample_interval_s": [0.001, 1.0],
 	"after_result_s": [0.0, 60.0],
-	"retention_days": [1.0, 3650.0],
+	"keep_max": [1.0, 1000.0],
 	"seek_s": [0.01, 60.0],
 	"warmup_s": [0.0, 10.0],
 	"hold_s": [0.05, 5.0],
@@ -58,8 +58,8 @@ static func validate(data: Variant) -> PackedStringArray:
 	for key in data:
 		if not RANGES.has(key) and key != "game_version" and key != "speeds":
 			errors.append("%s: 未知の設定項目です" % key)
-	if data.has("retention_days") and (data.retention_days is float or data.retention_days is int) and float(data.retention_days) != floorf(float(data.retention_days)):
-		errors.append("retention_days: 整数が必要です")
+	if data.has("keep_max") and (data.keep_max is float or data.keep_max is int) and float(data.keep_max) != floorf(float(data.keep_max)):
+		errors.append("keep_max: 整数が必要です")
 	return errors
 
 static func values() -> Dictionary:

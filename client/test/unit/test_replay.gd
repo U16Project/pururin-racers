@@ -12,6 +12,8 @@ const Math := preload("res://scripts/local_race_math.gd")
 const Gate := preload("res://scripts/presentation/start_gate.gd")
 const ReplayPanel := preload("res://scripts/replay/replay_panel.gd")
 const Camera := preload("res://scripts/local_race_camera.gd")
+const ListScene := preload("res://scenes/vtr_list.tscn")
+const PreRaceShow := preload("res://scripts/presentation/pre_race_show.gd")
 var _folder := "user://test_replay_%d" % Time.get_ticks_usec()
 
 func after_each() -> void:
@@ -37,13 +39,13 @@ func _frame(t: float, progress: float = 0.0, finished: bool = false) -> Dictiona
 	state["finished"] = finished
 	state["finish_order"] = 1 if finished else -1
 	state["finish_time"] = 1.25 if finished else -1.0
-	return {"t": t, "elapsed": t, "countdown": 0.0, "started": true, "over": finished, "gate_shown": t < Gate.CLEAR_DELAY_S, "start_marker_shown": t < Gate.CLEAR_DELAY_S, "runners": [state]}
+	return {"t": t, "elapsed": t, "counting": true, "countdown": 0.0, "started": true, "over": finished, "gate_shown": t < Gate.CLEAR_DELAY_S, "start_marker_shown": t < Gate.CLEAR_DELAY_S, "runners": [state]}
 
 func _header() -> Dictionary:
 	var id := Session.default_player_pururin_id()
 	var pururin := Roster.pururin_by_id(id).duplicate(true)
 	pururin["trainer_name"] = "テスト"
-	return {"distance_m": Session.SUPPORTED_DISTANCE_M[0], "user_gate": 0, "course": Course.load_layout(), "course_only": false, "look_config": Look.values().duplicate(true), "entries": [{"id": id, "gate": 0, "player": true, "trainer_id": "", "trainer_name": "テスト", "pururin": pururin, "look": Look.look_for(id).duplicate(true)}]}
+	return {"distance_m": Session.SUPPORTED_DISTANCE_M[0], "user_gate": 0, "course": Course.load_layout(), "course_only": false, "look_config": Look.values().duplicate(true), "label": {"kind": ["オフラインフリー対戦", Color.GREEN], "tags": [], "title": "テスト"}, "entries": [{"id": id, "gate": 0, "player": true, "trainer_id": "", "trainer_name": "テスト", "pururin": pururin, "look": Look.look_for(id).duplicate(true)}]}
 
 func _tape() -> RefCounted:
 	var tape := Tape.new()
@@ -57,11 +59,12 @@ func test_record_save_load_preserves_everything() -> void:
 	last.runners[0].dash_ratio = 1.0
 	last.runners[0].boost_uses_left -= 1
 	last.runners[0].contacts = 1
+	tape.data.events.append({"t": 0.0, "kind": "countdown"})
 	tape.capture(last)
 	tape.set_result(interval * 4.0, [{"place": 1, "time_s": 1.25, "color": Color.RED}])
 	tape.finish()
 	assert_eq(tape.data.frames.size(), 5)
-	assert_eq(tape.data.events.size(), 4)
+	assert_eq(tape.data.events.size(), 5)
 	var path := _folder.path_join("roundtrip.vtr")
 	var saved: Dictionary = tape.save_file(path)
 	assert_false(saved.has("error"), str(saved))
@@ -86,21 +89,42 @@ func test_interpolation_keeps_discrete_values_until_the_boundary() -> void:
 	assert_eq(tape.frame_at(-interval).runners[0].progress, 0.0)
 	assert_eq(tape.frame_at(interval * 2.0).runners[0].progress, 8.0)
 
-func test_expiration_uses_config_and_keeps_boundary_and_other_files() -> void:
+func _info(title: String) -> Dictionary:
+	return {"format_version": Tape.FORMAT_VERSION, "game_version": Config.values().game_version, "created_unix": 0.0, "kind": "オフラインフリー対戦", "kind_color": Color.GREEN,
+		"title": title, "field_size": 8, "pururin": "テスト", "place": 1, "winner_time": "2:00.00", "finished": true}
+
+func test_only_the_newest_ones_are_kept_with_their_summaries() -> void:
 	var tape := _tape()
-	var now := Time.get_unix_time_from_system()
-	var age := Config.number("retention_days") * 86400.0
-	for item: Array in [["old.vtr", age + 1.0], ["boundary.vtr", age], ["new.vtr", age - 1.0]]:
-		tape.data.created_unix = now - float(item[1])
-		assert_false(tape.save_file(_folder.path_join(item[0])).has("error"))
+	var keep := int(Config.number("keep_max"))
+	# 名前は「保存した秒-細かい時刻」。数の大きいほうが新しい。
+	for i in keep + 2:
+		assert_false(tape.save_file(_folder.path_join("%d-%d.vtr" % [1000 + i, 5]), _info(str(i))).has("error"))
 	var other := FileAccess.open(_folder.path_join("keep.txt"), FileAccess.WRITE)
 	other.store_string("残す")
 	other.close()
-	assert_true(Tape.prune(now, _folder).is_empty())
-	assert_false(FileAccess.file_exists(_folder.path_join("old.vtr")))
-	assert_true(FileAccess.file_exists(_folder.path_join("boundary.vtr")))
-	assert_true(FileAccess.file_exists(_folder.path_join("new.vtr")))
+	assert_true(Tape.prune(keep, _folder).is_empty())
+	for i in 2:
+		assert_false(FileAccess.file_exists(_folder.path_join("%d-5.vtr" % (1000 + i))))
+		assert_false(FileAccess.file_exists(_folder.path_join("%d-5.info" % (1000 + i))))
+	assert_true(FileAccess.file_exists(_folder.path_join("%d-5.vtr" % 1002)))
+	assert_true(FileAccess.file_exists(_folder.path_join("%d-5.info" % 1002)))
 	assert_true(FileAccess.file_exists(_folder.path_join("keep.txt")))
+	var rows := Tape.list(_folder)
+	assert_eq(rows.size(), keep)
+	assert_eq(rows[0].summary.title, str(keep + 1), "新しい順")
+	assert_eq(rows.back().summary.title, "2")
+
+func test_list_marks_vtrs_this_version_cannot_play() -> void:
+	var tape := _tape()
+	assert_false(tape.save_file(_folder.path_join("1-1.vtr")).has("error"), "見出しの無いVTR")
+	var old := _info("古い版")
+	old.game_version += "-違う版"
+	assert_false(tape.save_file(_folder.path_join("2-1.vtr"), old).has("error"))
+	assert_false(tape.save_file(_folder.path_join("3-1.vtr"), _info("今の版")).has("error"))
+	var rows := Tape.list(_folder)
+	assert_eq(rows.map(func(row: Dictionary) -> bool: return row.playable), [true, false, false])
+	assert_eq(rows[0].summary.title, "今の版")
+	assert_eq(rows[0].path, _folder.path_join("3-1.vtr"))
 
 func test_missing_config_and_incompatible_tape_are_errors() -> void:
 	var config := Config.values().duplicate(true)
@@ -148,6 +172,32 @@ func _pad(button: JoyButton) -> InputEventJoypadButton:
 	event.pressed = true
 	return event
 
+## 導入（レース場 → パドック → ゲートイン）を A でとばし、終わるまで進める。
+func _finish_intro(race: Node3D) -> void:
+	var show: Node = race.get("_pre_race_show")
+	assert_not_null(show, "VTRは導入から始まる")
+	assert_true(race.call("_is_showing_pre_race"))
+	var panel: CanvasLayer = race.get("_replay_panel")
+	assert_false(panel.call("is_panel_visible"), "導入の間は、VTR操作盤を出さない")
+	var clock: float = race.get("_replay_clock")
+	race.call("_process_replay", 0.5)
+	assert_eq(race.get("_replay_clock"), clock, "導入の間は、VTRの時計を進めない")
+	race.call("_replay_input", _pad(JOY_BUTTON_A))
+	# 画面の準備（表情の部品・はじめの描画）は、ふつうは毎コマ進む。ここでは先に済ませる。
+	while race.call("_is_preparing"):
+		race.call("_prepare_next_face")
+		if race.has_node("FirstDrawWarmup"):
+			race.get_node("FirstDrawWarmup").free()
+	for i in 200:
+		if not race.call("_is_showing_pre_race"):
+			break
+		race.call("_replay_input", _pad(JOY_BUTTON_A))
+		show.call("_process", 0.1)
+	assert_false(race.call("_is_showing_pre_race"))
+	assert_eq(race.get("_replay_clock"), 0.0)
+	assert_true(race.get("_replay_playing"))
+	assert_true(panel.call("is_panel_visible"))
+
 ## 長い（60秒）VTRを、再生の場面で開く。
 func _long_replay() -> Node3D:
 	var tape := _tape()
@@ -158,6 +208,7 @@ func _long_replay() -> Node3D:
 	var race := Scene.instantiate()
 	add_child_autofree(race)
 	race.set_process(false)
+	_finish_intro(race)
 	return race
 
 func test_speed_hold_scan_display_and_quit_controls() -> void:
@@ -211,17 +262,28 @@ func test_speed_hold_scan_display_and_quit_controls() -> void:
 		# 札の高さは、文字の高さだけ（前の札の位置に引きずられない）。
 		var toast := panel.find_child("DisplayToast", true, false) as Control
 		assert_almost_eq(toast.size.y, toast.get_combined_minimum_size().y, 0.5)
-	# B は、確認の窓を開く（はじめのカーソルは「やめる」）。B で閉じる。窓の間は時計が止まる。
-	race.call("_replay_input", _key(KEY_C))
-	assert_true(panel.call("is_quit_open"))
-	assert_eq(get_viewport().gui_get_focus_owner(), panel.find_child("ReplayQuitNo", true, false))
+	# B では終わらない。START でメニューを開く（はじめのカーソルは「再生を続ける」）。メニューの間は時計が止まる。
+	race.call("_replay_input", _pad(JOY_BUTTON_B))
+	assert_false(panel.call("is_menu_open"), "B で観戦をやめない")
+	race.call("_replay_input", _pad(JOY_BUTTON_START))
+	assert_true(panel.call("is_menu_open"))
+	assert_eq(get_viewport().gui_get_focus_owner(), panel.find_child("ReplayMenuContinue", true, false))
 	var clock: float = race.get("_replay_clock")
 	race.call("_process_replay", step)
 	assert_eq(race.get("_replay_clock"), clock)
-	race.call("_replay_input", _pad(JOY_BUTTON_DPAD_LEFT))
-	assert_eq(get_viewport().gui_get_focus_owner(), panel.find_child("ReplayQuitYes", true, false))
+	# 上下でカーソルが動く。
+	race.call("_replay_input", _pad(JOY_BUTTON_DPAD_DOWN))
+	assert_eq(get_viewport().gui_get_focus_owner(), panel.find_child("ReplayMenuPaddock", true, false))
+	race.call("_replay_input", _pad(JOY_BUTTON_DPAD_DOWN))
+	assert_eq(get_viewport().gui_get_focus_owner(), panel.find_child("ReplayMenuQuit", true, false))
+	race.call("_replay_input", _pad(JOY_BUTTON_DPAD_UP))
+	race.call("_replay_input", _pad(JOY_BUTTON_DPAD_UP))
+	# 「再生を続ける」で閉じる。B でも閉じる。
+	race.call("_replay_input", _pad(JOY_BUTTON_A))
+	assert_false(panel.call("is_menu_open"))
+	race.call("_replay_input", _pad(JOY_BUTTON_START))
 	race.call("_replay_input", _pad(JOY_BUTTON_B))
-	assert_false(panel.call("is_quit_open"))
+	assert_false(panel.call("is_menu_open"))
 	assert_true(race.is_inside_tree())
 
 func test_replay_scene_seeks_across_start_goal_and_results_without_simulation() -> void:
@@ -238,6 +300,7 @@ func test_replay_scene_seeks_across_start_goal_and_results_without_simulation() 
 	var race := Scene.instantiate()
 	add_child_autofree(race)
 	race.set_process(false)
+	_finish_intro(race)
 	assert_null(race.get("_brain"))
 	var runner: Node3D = race.get("_runners")[0]
 	assert_false(runner.is_processing())
@@ -279,3 +342,140 @@ func test_replay_scene_seeks_across_start_goal_and_results_without_simulation() 
 	race.call("_replay_input", pad)
 	assert_true(race.get("_replay_playing"))
 	assert_eq(Engine.time_scale, 1.0)
+
+func test_recording_starts_with_the_behind_view_and_keeps_the_whole_countdown() -> void:
+	Session.select_distance(Session.DEFAULT_DISTANCE_M)
+	Session.select_full_field(Session.default_player_pururin_id())
+	var race := Scene.instantiate()
+	add_child_autofree(race)
+	race.set_process(false)
+	while race.call("_is_preparing"):
+		race.call("_prepare_next_face")
+		if race.has_node("FirstDrawWarmup"):
+			race.get_node("FirstDrawWarmup").free()
+	# 導入（レース場・パドック・ゲートイン）の間は、まだ記録しない。
+	assert_true(race.call("_is_showing_pre_race"))
+	assert_false(race.get("_replay_recording"))
+	race.get("_pre_race_show").call("finish_now")
+	# 後ろからの画面に替わった所から記録する。入場の待ちも入る（まだ数えていない）。
+	assert_true(race.get("_replay_recording"))
+	var tape: RefCounted = race.get("_replay_tape")
+	assert_false(bool(tape.data.frames[0].counting))
+	assert_false(bool(tape.data.frames[0].started))
+	race.call("_update_before_start", Math.Config.number("race_entry_wait_seconds") + 0.1)
+	var kinds := (tape.data.events as Array).map(func(event: Dictionary) -> String: return str(event.kind))
+	assert_eq(kinds, ["countdown"], "カウントダウンの始まりを、はじめから記録する")
+	assert_eq(Tape.validate(tape.data), "", "記録したVTRは、そのまま読める")
+	assert_eq(tape.data.header.label, race.call("race_label"), "レースの名前も残す（VTRの上の帯に出す）")
+	# 一覧の見出し：まだ結果が無いので「途中まで」。自分の子の名前と頭数。
+	var info: Dictionary = race.call("_replay_summary")
+	assert_false(info.finished)
+	assert_eq(info.place, -1)
+	assert_eq(info.field_size, (race.get("_runners") as Array).size())
+	assert_eq(info.pururin, str(race.get("_player").get("display_name")))
+	assert_eq(info.title, race.call("race_label").title)
+	assert_eq(info.game_version, Config.values().game_version)
+	assert_false(race.get("_race_started"))
+	# テストのレースは、閉じるときに保存しない。
+	race.set("_replay_recording", false)
+
+func test_vtr_list_shows_saved_races_newest_first() -> void:
+	var tape := _tape()
+	assert_false(tape.save_file(_folder.path_join("1-1.vtr"), _info("前のレース")).has("error"))
+	var second := _info("あとのレース")
+	second.place = 3
+	assert_false(tape.save_file(_folder.path_join("2-1.vtr"), second).has("error"))
+	assert_false(tape.save_file(_folder.path_join("3-1.vtr")).has("error"))
+	var screen: Control = ListScene.instantiate()
+	screen.set("folder", _folder)
+	add_child_autofree(screen)
+	var rows := screen.find_child("List", true, false).get_children()
+	assert_eq(rows.size(), 3)
+	assert_eq(get_viewport().gui_get_focus_owner(), rows[0], "はじめは、いちばん新しい行")
+	var texts := func(row: Node) -> Array: return row.find_children("*", "Label", true, false).map(func(label: Label) -> String: return label.text)
+	assert_true("この版では見られません" in texts.call(rows[0]))
+	assert_true("あとのレース" in texts.call(rows[1]))
+	assert_true("3着／8体" in texts.call(rows[1]))
+	assert_true("1着／8体" in texts.call(rows[2]))
+	# 見られない行を選ぶと、理由を出す（画面は替えない）。
+	rows[0].pressed.emit()
+	assert_true((screen.find_child("Message", true, false) as Label).visible)
+	assert_true(Session.replay_data.is_empty())
+
+func test_vtr_list_without_vtrs_says_how_to_make_one() -> void:
+	var screen: Control = ListScene.instantiate()
+	screen.set("folder", _folder)
+	add_child_autofree(screen)
+	assert_not_null(screen.find_child("Empty", true, false))
+
+func test_replay_shows_vtr_tag_recorded_paddock_and_a_visible_countdown() -> void:
+	var tape := _tape()
+	var countdown := _frame(0.0)
+	countdown.started = false
+	countdown.counting = true
+	countdown.countdown = 1.6
+	tape.data.frames = [countdown, _frame(5.0)]
+	Session.replay_data = tape.data
+	var race := Scene.instantiate()
+	add_child_autofree(race)
+	race.set_process(false)
+	# 導入の上の帯：記録したレースの名前に、「VTR観戦」の札を足す。レース中の右上の札は、記録した名前のまま。
+	var label: Dictionary = race.call("_pre_race_label")
+	assert_eq(label.tags[0][0], "VTR観戦")
+	assert_eq(label.title, tape.data.header.label.title)
+	assert_eq(race.call("race_label"), tape.data.header.label)
+	# パドック：レースのときと同じ出走表の画面を、記録した出走表で、見るだけで重ねる。
+	race.call("_open_replay_paddock")
+	var overlay: Control = race.get_node("UI/PaddockOverlay")
+	assert_true(overlay.get("read_only"))
+	assert_eq(overlay.get("recorded_entries"), tape.data.header.entries)
+	assert_not_null(overlay.find_child("Gate1", true, false))
+	# カウントダウン：数字は、出てからの秒数に合わせて見える（毎コマ出し直して透明のままにしない）。
+	race.call("_apply_replay_frame", 0.0, 0.0)
+	var view: Control = race.get("_start_countdown_view")
+	assert_true(view.call("is_counting"))
+	assert_almost_eq(float(view.get("_count_time")), 0.4, 0.0001)
+	assert_eq(float(view.get("top_limit")), float(race.get("_replay_panel").call("bottom_edge")), "数字は、上の操作盤にかからない高さに出す")
+	# スタート前の待ちの間は、START! を出さない。
+	countdown.counting = false
+	tape.data.frames[0] = countdown
+	race.call("_apply_replay_frame", 0.0, 0.0)
+	assert_false(view.call("is_counting"))
+	assert_eq(float(view.get("_start_time")), -1.0)
+
+func test_replay_returns_to_the_intro_and_keeps_the_gate_in_list() -> void:
+	var race := _long_replay()
+	var panel: CanvasLayer = race.get("_replay_panel")
+	# START のメニューの「パドックへ戻る」で、導入のはじめ（レース場）から見直す。
+	race.call("_seek_replay", 20.0)
+	race.call("_replay_input", _pad(JOY_BUTTON_START))
+	race.call("_replay_input", _pad(JOY_BUTTON_DPAD_DOWN))
+	race.call("_replay_input", _pad(JOY_BUTTON_A))
+	assert_false(panel.call("is_menu_open"))
+	assert_true(race.call("_is_showing_pre_race"), "導入へ戻る")
+	var show: Node = race.get("_pre_race_show")
+	assert_eq(int(show.get("_stage")), PreRaceShow.STAGE_OVERVIEW, "導入のはじめ（レース場）から")
+	assert_false(panel.call("is_panel_visible"))
+	assert_false(race.get("_replay_playing"))
+	assert_eq(race.get("_replay_clock"), 0.0)
+	# 導入の間も START のメニューを開け、その間は導入が止まる。
+	race.call("_replay_input", _pad(JOY_BUTTON_START))
+	assert_true(panel.call("is_menu_open"))
+	assert_true(bool((show.get("is_paused") as Callable).call()))
+	race.call("_replay_input", _pad(JOY_BUTTON_START))
+	assert_false(panel.call("is_menu_open"))
+	# パドックで A を押すと、ゲートインへ進む（ゲートインをとばさない）。
+	show.set("_next_stage", -1)
+	show.call("_enter", PreRaceShow.STAGE_PADDOCK)
+	race.call("_replay_input", _pad(JOY_BUTTON_A))
+	assert_true(PreRaceShow.STAGE_INTRO in [int(show.get("_stage")), int(show.get("_next_stage"))], "パドックの次はゲートイン")
+	# ゲートインの出走表：記録した出走表で出し、Y で出し入れする。
+	race.call("_open_gate_in_list")
+	var list: Control = race.get("_gate_in_list")
+	assert_eq(list.get("recorded_entries"), (Session.replay_data.header.entries as Array))
+	race.call("_replay_input", _pad(JOY_BUTTON_Y))
+	assert_false(list.visible)
+	race.call("_replay_input", _pad(JOY_BUTTON_Y))
+	assert_true(list.visible)
+	# 導入をとばすと、また記録のはじめから再生する。
+	_finish_intro(race)

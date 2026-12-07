@@ -11,6 +11,7 @@ const RaceControllerInput := preload("res://scripts/input/race_controller_input.
 const OnlineSession := preload("res://scripts/online/online_session.gd")
 const TrainerProfile := preload("res://scripts/config/trainer_profile.gd")
 const PURURIN_MANAGER_SCENE_PATH := "res://scenes/pururin_manager.tscn"
+const VTR_LIST_SCENE_PATH := "res://scenes/vtr_list.tscn"
 const CARD_GAP := 20
 ## 絵を、カードの縁から内側へ寄せる幅（選んでいるときの黄色い枠が、絵に隠れないように）。
 const CARD_INSET := 4.0
@@ -43,8 +44,8 @@ const MODES := [
 	{"name": "PururinMakerButton", "title": "ぷるりん管理コーナー", "tag": "つくる", "tag_color": Color(1.0, 0.56, 0.74),
 		"text": "自分だけのぷるりんを作ります。部品も自分で足せます。",
 		"image": "res://assets/ui/mode_cards/manager.png", "region": Rect2(0, 0, 1536, 1024)},
-	{"name": "VTRWatchButton", "title": "VTR観戦", "tag": "準備中", "tag_color": Color(0.62, 0.68, 0.78), "preparing": true,
-		"text": "保存したレースを、好きな視点で見返します。準備中です。",
+	{"name": "VTRWatchButton", "title": "VTR観戦", "tag": "見る", "tag_color": Color(0.35, 0.86, 1.0),
+		"text": "保存した自分のレースを、好きな視点で見返します。",
 		"image": "res://assets/ui/mode_cards/vtr.png", "region": Rect2(0, 0, 1536, 1024)},
 ]
 
@@ -117,6 +118,7 @@ func _ready() -> void:
 	_online_button.pressed.connect(go_to_online_free_lobby)
 	_friend_button.pressed.connect(go_to_online_lobby)
 	(grid.get_node("PururinMakerButton") as Button).pressed.connect(go_to_pururin_maker)
+	(grid.get_node("VTRWatchButton") as Button).pressed.connect(go_to_vtr_list)
 	_link_focus(cards)
 	_build_bottom_shade()
 	resized.connect(_resize_cards)
@@ -224,7 +226,9 @@ func _link_focus(cards: Array[Button]) -> void:
 		var left := cards[index - 1] if column > 0 else card
 		var right := cards[index + 1] if column < CARD_COLUMNS - 1 and index + 1 < cards.size() else card
 		var up := cards[index - CARD_COLUMNS] if index >= CARD_COLUMNS else card
-		var down := cards[index + CARD_COLUMNS] if index + CARD_COLUMNS < cards.size() else card
+		# 真下が空いていても、下に段があれば、その段の最後のカードへ（3段目は VTR観戦 だけなので、2段目のどこからでも下で行ける）。
+		var has_lower_row := index / CARD_COLUMNS < (cards.size() - 1) / CARD_COLUMNS
+		var down := cards[mini(index + CARD_COLUMNS, cards.size() - 1)] if has_lower_row else card
 		card.focus_neighbor_left = card.get_path_to(left)
 		card.focus_neighbor_right = card.get_path_to(right)
 		card.focus_neighbor_top = card.get_path_to(up)
@@ -348,6 +352,11 @@ func go_to_online_lobby() -> void:
 func go_to_pururin_maker() -> void:
 	_last_mode = "PururinMakerButton"
 	get_tree().change_scene_to_file(PURURIN_MANAGER_SCENE_PATH)
+
+
+func go_to_vtr_list() -> void:
+	_last_mode = "VTRWatchButton"
+	get_tree().change_scene_to_file(VTR_LIST_SCENE_PATH)
 
 
 func go_to_race_select() -> void:

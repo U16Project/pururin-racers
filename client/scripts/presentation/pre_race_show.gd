@@ -19,16 +19,8 @@ signal finished
 const MenuStyle := preload("res://scripts/menu/menu_style.gd")
 const CourseBuilder := preload("res://scripts/course_builder.gd")
 const LocalRaceMath := preload("res://scripts/local_race_math.gd")
-const PururinStatsConfig := preload("res://scripts/config/pururin_stats_config.gd")
-const PururinPortrait := preload("res://scripts/menu/pururin_portrait.gd")
 const PururinLookConfig := preload("res://scripts/config/pururin_look_config.gd")
 const PururinBodyBuilder := preload("res://scripts/presentation/pururin_body_builder.gd")
-const GateBadge := preload("res://scripts/menu/gate_badge.gd")
-const TrainerIcon := preload("res://scripts/menu/trainer_icon.gd")
-const PururinDetail := preload("res://scripts/menu/pururin_detail.gd")
-const RaceHud := preload("res://scripts/presentation/race_hud.gd")
-const StatsMath := preload("res://scripts/pururin_stats_math.gd")
-const RaceSession := preload("res://scripts/race_session.gd")
 const Parts := preload("res://scripts/presentation/venue_parts.gd")
 const RaceVenue := preload("res://scripts/presentation/race_venue.gd")
 const RaceControllerInput := preload("res://scripts/input/race_controller_input.gd")
@@ -39,9 +31,9 @@ const STAGE_INTRO := 2
 const STAGE_LINEUP := 3
 const STAGE_DONE := 4
 ## 場面の番号（STAGE_INTRO はゲートインの前半＝歩いてくる間、STAGE_LINEUP は後半＝並んだあと。上の帯では、どちらも「ゲートイン」）。
-## パドックの最初の、列を写す秒数と、そのあと1体ずつ紹介の札を出す秒数。
+## パドックで待たないとき（オンライン・VTR）のパドックの長さ：はじめの秒数と、1体ごとに足す秒数。
 const PADDOCK_LEAD_S := 2.0
-const PADDOCK_CARD_S := 1.4
+const PADDOCK_PER_RUNNER_S := 1.4
 const LINEUP_MIN_S := 2.0
 ## パドック：柵で囲んだ楕円（長さの半分・幅の半分、m）。ゴールの前から、コースの内側のテントの列より奥へ寄せた所に置く。
 ## 出走のぷるりんは、枠番の順に1列で、同じ向きにゆっくり周回する（本物の競馬のパドックと同じ）。
@@ -115,10 +107,6 @@ const TITLE_FADE_S := 0.3
 const COLOR_STEP_NOW := Color(1.0, 0.8, 0.28)
 const COLOR_STEP_DONE := Color(0.32, 0.86, 0.5)
 const COLOR_STEP_LATER := Color(0.74, 0.8, 0.9, 0.45)
-## 紹介の札の大きさ。
-const CARD_WIDTH := 640.0
-const CARD_HEIGHT := 150.0
-const CARD_PORTRAIT := 124.0
 ## カメラが寄るときに、前の画からつなぐ秒数。
 const CAMERA_BLEND_S := 0.35
 ## いつもの表示のうち、見せている間も出したままにするもの（一時停止・結果の板）。
@@ -150,30 +138,15 @@ var _hidden_ui: Array[CanvasItem] = []
 var _copies: Array[Node3D] = []
 var _overlay: Control
 var _title: Label
-var _card: PanelContainer
-var _card_name: Label
-var _card_portrait: Control
-var _card_gate: Control
-var _card_attribute: Label
-var _card_attribute_mark: Control
-var _card_style: Label
-var _card_style_mark: Control
-var _card_trainer: Label
-var _card_trainer_icon: TextureRect
-var _card_player_icon: Control
-var _attribute_id := ""
-var _style_id := ""
 var _steps: Array[Label] = []
 var _paddock_center := Vector3.ZERO
 ## パドックを写す向き（輪の真ん中から、スタンドのほう）。
 var _paddock_view_dir := Vector3.FORWARD
-## 自分の走者（紹介の札で、トレーナーの絵を、登録した自分のアイコンにする）と、オンラインか（ほかの人のトレーナーの絵は無い）。
+## 自分の走者と、オンラインか。
 var player_runner: Node3D
 var online := false
 ## パドックで待つか（オフラインのパドック・オンラインで出走者を待つ間）。真の間は、パドックから先へ進まない。
 var hold_paddock := false
-## パドックで、1体ずつの紹介の札を出すか（出走表を重ねているときは出さない）。
-var paddock_cards := true
 ## パドックで、カメラを寄せる走者（-1 なら、輪のまわりを回る）。
 var _focus_index := -1
 ## パドックの見え方（PADDOCK_VIEWS の番号）と、ぷるりんを中心に回した角度（ラジアン。右が＋）。
@@ -446,14 +419,6 @@ func _process(delta: float) -> void:
 		STAGE_PADDOCK:
 			var t := _stage_time / _paddock_seconds()
 			_move_copies(delta)
-			# 列を写したあと、1体ずつ、横について紹介の札を出す（出走表を重ねているときは、出さない）。
-			if not hold_paddock and paddock_cards and _stage_time >= PADDOCK_LEAD_S:
-				var index := mini(int((_stage_time - PADDOCK_LEAD_S) / PADDOCK_CARD_S), _copies.size() - 1)
-				if index != _focus_index and index >= 0:
-					_focus_index = index
-					_start_blend()
-					_card.visible = true
-					_fill_card(_runners[index])
 			# カメラは、輪の外（スタンドの側）から、ゆっくり横へ回りながら写す。
 			if _focus_index < 0:
 				# ゆっくり横へ流しながら写す。
@@ -503,7 +468,6 @@ func _enter(stage: int, blend: bool = false) -> void:
 	_start_blend()
 	if not blend:
 		_blend_time = CAMERA_BLEND_S
-	_card.visible = false
 	_waiting.visible = false
 	_venue_card.visible = stage == STAGE_OVERVIEW
 	_list_row.visible = stage >= STAGE_INTRO
@@ -827,9 +791,9 @@ func _move_entry(delta: float) -> void:
 			copy.queue_free()
 
 
-## パドックの場面の長さ（列を写す分＋1体ずつの紹介）。
+## パドックで待たないときの、パドックの場面の長さ。
 func _paddock_seconds() -> float:
-	return PADDOCK_LEAD_S + PADDOCK_CARD_S * _runners.size()
+	return PADDOCK_LEAD_S + PADDOCK_PER_RUNNER_S * _runners.size()
 
 
 ## 入場の終わり：写しを消して、ゲートの走者を出す。
@@ -939,7 +903,6 @@ func _build_overlay(label: Dictionary) -> void:
 	var list_text := MenuStyle.label("出走表", 17, MenuStyle.COLOR_TEXT)
 	list_text.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	list_row.add_child(list_text)
-	_build_card()
 	_title_card = ColorRect.new()
 	_title_card.name = "TitleCard"
 	(_title_card as ColorRect).color = Color(0.0, 0.0, 0.0, 0.45)
@@ -1094,119 +1057,3 @@ func show_title_card(main: String, sub: String = "", seconds: float = TITLE_CARD
 ## 見出しを出している途中か。
 func is_showing_title() -> bool:
 	return _title_left > 0.0
-
-
-## 紹介の札：左にぷるりんの絵、右に枠番号と名前、その下に属性・脚質（印つき）、トレーナー（絵つき）。パドックの行と同じ中身。
-func _build_card() -> void:
-	_card = PanelContainer.new()
-	_card.name = "NameCard"
-	_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_card.add_theme_stylebox_override("panel", MenuStyle.panel_box(18.0, 12.0))
-	_card.anchor_left = 0.5
-	_card.anchor_right = 0.5
-	_card.anchor_top = 1.0
-	_card.anchor_bottom = 1.0
-	_card.offset_left = -CARD_WIDTH * 0.5
-	_card.offset_right = CARD_WIDTH * 0.5
-	_card.offset_top = -CARD_HEIGHT - 28.0
-	_card.offset_bottom = -28.0
-	_overlay.add_child(_card)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 18)
-	_card.add_child(row)
-	_card_portrait = PururinPortrait.new()
-	_card_portrait.name = "CardPortrait"
-	_card_portrait.custom_minimum_size = Vector2(CARD_PORTRAIT, CARD_PORTRAIT)
-	row.add_child(_card_portrait)
-	var column := VBoxContainer.new()
-	column.alignment = BoxContainer.ALIGNMENT_CENTER
-	column.add_theme_constant_override("separation", 6)
-	column.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(column)
-	var name_row := HBoxContainer.new()
-	name_row.add_theme_constant_override("separation", 12)
-	column.add_child(name_row)
-	_card_gate = GateBadge.new()
-	_card_gate.name = "CardGate"
-	name_row.add_child(_card_gate)
-	_card_name = MenuStyle.bold_label("", 34)
-	_card_name.name = "CardName"
-	name_row.add_child(_card_name)
-	var info := HBoxContainer.new()
-	info.add_theme_constant_override("separation", 6)
-	column.add_child(info)
-	_card_attribute_mark = Control.new()
-	_card_attribute_mark.custom_minimum_size = Vector2(22.0, 22.0)
-	_card_attribute_mark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_card_attribute_mark.draw.connect(_draw_attribute_mark)
-	info.add_child(_card_attribute_mark)
-	_card_attribute = MenuStyle.label("", 19)
-	_card_attribute.name = "CardAttribute"
-	info.add_child(_card_attribute)
-	var gap := Control.new()
-	gap.custom_minimum_size = Vector2(14.0, 0.0)
-	info.add_child(gap)
-	_card_style_mark = Control.new()
-	_card_style_mark.custom_minimum_size = Vector2(RaceHud.STYLE_CHEVRON_STEP * StatsMath.rank_group_count() + 4.0, 22.0)
-	_card_style_mark.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_card_style_mark.draw.connect(_draw_style_mark)
-	info.add_child(_card_style_mark)
-	_card_style = MenuStyle.label("", 19)
-	_card_style.name = "CardStyle"
-	info.add_child(_card_style)
-	var trainer := HBoxContainer.new()
-	trainer.add_theme_constant_override("separation", 8)
-	column.add_child(trainer)
-	_card_trainer_icon = TextureRect.new()
-	_card_trainer_icon.custom_minimum_size = Vector2(30.0, 30.0)
-	_card_trainer_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	_card_trainer_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	trainer.add_child(_card_trainer_icon)
-	_card_player_icon = TrainerIcon.new()
-	_card_player_icon.custom_minimum_size = Vector2(30.0, 30.0)
-	trainer.add_child(_card_player_icon)
-	_card_trainer = MenuStyle.label("", 17, MenuStyle.COLOR_BAR_DIM)
-	_card_trainer.name = "CardTrainer"
-	trainer.add_child(_card_trainer)
-	_card.visible = false
-
-
-## 札に、その走者を入れる。
-func _fill_card(runner: Node3D) -> void:
-	var pururin: Dictionary = (runner.get("_pururin") as Dictionary).duplicate()
-	var gate := int(runner.get("gate_index"))
-	# 同じプルが何体もいるときの走者の番号（"id#2"）は、絵を組み立てるときは、元の個体の番号に戻す。
-	pururin["id"] = str(pururin.get("id", "")).split("#")[0]
-	_card_portrait.call("set_pururin", pururin)
-	_card_gate.call("setup", gate, 40.0)
-	_card_gate.queue_redraw()
-	_card_name.text = str(pururin.get("display_name", ""))
-	var stats: Dictionary = PururinStatsConfig.values()
-	_attribute_id = str(pururin.get("attribute", ""))
-	_card_attribute.text = str((stats.get("attributes", {}).get(_attribute_id, {}) as Dictionary).get("label", ""))
-	_style_id = str(runner.call("get_running_style_id"))
-	_card_style.text = str((stats.get("running_styles", {}).get(_style_id, {}) as Dictionary).get("label", ""))
-	_card_attribute_mark.queue_redraw()
-	_card_style_mark.queue_redraw()
-	var is_player := runner == player_runner
-	_card_player_icon.visible = is_player
-	if is_player:
-		_card_player_icon.call("show_registered")
-	var trainer: Dictionary = {} if is_player or online else RaceSession.trainer_for_slot(gate)
-	var portrait := str(trainer.get("portrait_path", ""))
-	_card_trainer_icon.texture = load(portrait) if not portrait.is_empty() else null
-	_card_trainer_icon.visible = _card_trainer_icon.texture != null
-	_card_trainer.text = "トレーナー　%s" % str(pururin.get("trainer_name", ""))
-
-
-func _draw_attribute_mark() -> void:
-	if _attribute_id.is_empty():
-		return
-	var color := Color.from_string(str((PururinStatsConfig.values()["attributes"].get(_attribute_id, {}) as Dictionary).get("color", "#ffffff")), Color.WHITE)
-	PururinDetail.draw_attribute_mark(_card_attribute_mark, _card_attribute_mark.size * 0.5, 20.0, _attribute_id, color)
-
-
-func _draw_style_mark() -> void:
-	if _style_id.is_empty():
-		return
-	RaceHud.draw_style_chevrons(_card_style_mark, Vector2(1.0, _card_style_mark.size.y * 0.5), RaceHud.COLOR_STYLE_MATCH, StatsMath.rank_group_count(), StatsMath.style_rank_group_index(_style_id), 1.0)

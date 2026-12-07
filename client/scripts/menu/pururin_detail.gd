@@ -191,7 +191,11 @@ func _draw() -> void:
 
 ## 個体の、表示用の情報（名前・属性・脚質・出走前の能力）。一覧に無い個体なら空。
 static func preview_for(pururin_id: String) -> Dictionary:
-	var pururin := PururinRosterConfig.pururin_by_id(pururin_id)
+	return preview_of(PururinRosterConfig.pururin_by_id(pururin_id))
+
+
+## 個体の情報（一覧の形）から、表示用の情報を作る。VTRは、記録したときの個体を渡す。
+static func preview_of(pururin: Dictionary) -> Dictionary:
 	if pururin.is_empty():
 		return {}
 	var definitions := PururinStatsConfig.values()
@@ -229,8 +233,13 @@ static func bonus_bar_color(attribute_id: String, attribute_color: Color) -> Col
 ## holder_locked が true（使っているスロットが施錠中）なら、強制選択は押せない。
 ## can_force が false なら、強制選択のボタンそのものを出さない（オンラインの部屋など、奪えない所）。
 func show_pururin(pururin_id: String, taken_by: String = "", holder_locked: bool = false, can_force: bool = true) -> void:
-	_preview = preview_for(pururin_id) if not pururin_id.is_empty() else {}
-	_portrait.call("set_pururin", PururinRosterConfig.pururin_by_id(pururin_id) if not _preview.is_empty() else {})
+	show_pururin_data(PururinRosterConfig.pururin_by_id(pururin_id) if not pururin_id.is_empty() else {}, taken_by, holder_locked, can_force)
+
+
+## 個体の情報をそのまま渡して見せる（VTRの、記録したときの個体）。
+func show_pururin_data(pururin: Dictionary, taken_by: String = "", holder_locked: bool = false, can_force: bool = true) -> void:
+	_preview = preview_of(pururin)
+	_portrait.call("set_pururin", pururin if not _preview.is_empty() else {})
 	_filled_box.visible = not _preview.is_empty()
 	_empty_box.visible = _preview.is_empty()
 	_taken_row.visible = not taken_by.is_empty() and not _preview.is_empty()
