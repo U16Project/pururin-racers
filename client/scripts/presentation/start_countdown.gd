@@ -24,6 +24,10 @@ var _count := 0
 var _count_time := 0.0
 var _count_seconds := 1.0
 var _start_time := -1.0
+## これより上には出さない（VTRで、上の操作盤に「スタートまで」が隠れないように）。0なら、ふつうの高さ。
+var top_limit := 0.0
+## 「スタートまで」の字の上端は、輪の上からこの分だけ上。
+const CAPTION_ROOM := 52.0
 
 
 func _ready() -> void:
@@ -72,6 +76,7 @@ func _process(delta: float) -> void:
 func _draw() -> void:
 	var font := MenuStyle.bold_font()
 	var center := size * NUMBER_CENTER
+	center.y = maxf(center.y, top_limit + RING_RADIUS + CAPTION_ROOM)
 	if _count > 0:
 		_draw_number(font, center)
 	elif _start_time >= 0.0:

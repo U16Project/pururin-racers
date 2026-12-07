@@ -120,6 +120,8 @@ func test_race_entry_waits_five_seconds_before_the_countdown() -> void:
 	assert_true(view.call("is_counting"))
 	race.call("_update_before_start", countdown)
 	assert_true(race.get("_race_started"))
+	# テストのレースは、閉じるときにVTRを保存しない。
+	race.set("_replay_recording", false)
 	race.free()
 
 

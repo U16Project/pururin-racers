@@ -3,10 +3,6 @@ const Session := preload("res://scripts/race_session.gd")
 const EntriesScene := preload("res://scenes/race_entries.tscn")
 const Select := preload("res://scripts/race_select.gd")
 const RaceScenePreload := preload("res://scripts/race_scene_preload.gd")
-class WithoutNavigation extends "res://scripts/race_entries.gd":
-	var paths: Array[String] = []
-	func _navigate(path: String) -> void:
-		paths.append(path)
 
 func before_each() -> void:
 	Session.clear_slots()
@@ -56,7 +52,10 @@ func test_rows_wrap_and_return_from_buttons_to_selected_row() -> void:
 
 
 func test_start_and_back_are_guarded_and_never_change_selection() -> void:
-	var screen := WithoutNavigation.new()
+	# この画面だけで出すのはラボのとき。レース開始は、ラボが入れた始め方を1回だけ呼ぶ。
+	var starts: Array = []
+	Session.race_starter = func() -> void: starts.append(true)
+	var screen: Control = EntriesScene.instantiate()
 	add_child_autofree(screen)
 	screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var before := Session.slots_snapshot()
@@ -65,18 +64,24 @@ func test_start_and_back_are_guarded_and_never_change_selection() -> void:
 	event.pressed = true
 	screen._unhandled_input(event)
 	screen._unhandled_input(event)
-	assert_eq(screen.paths, ["res://scenes/local_race.tscn"])
+	assert_eq(starts.size(), 1)
 	assert_eq(Session.slots_snapshot(), before)
-	var returning := WithoutNavigation.new()
+	# 会場に重ねたときの戻るは、知らせるだけ（1回だけ）。
+	var returning: Control = EntriesScene.instantiate()
+	returning.set("overlay_mode", true)
 	add_child_autofree(returning)
-	returning.back()
-	returning.back()
-	assert_eq(returning.paths, ["res://scenes/race_select.tscn"])
+	var backs: Array = []
+	returning.connect("back_requested", func() -> void: backs.append(true))
+	returning.call("back")
+	returning.call("back")
+	assert_eq(backs.size(), 1)
+	# 出走表が足りないときは、始めない。
 	Session.clear_slots()
-	var invalid := WithoutNavigation.new()
+	var invalid: Control = EntriesScene.instantiate()
 	add_child_autofree(invalid)
-	invalid.start()
-	assert_true(invalid.paths.is_empty())
+	invalid.call("start")
+	assert_eq(starts.size(), 1)
+	Session.race_starter = Callable()
 
 func test_the_preloaded_race_scene_is_the_one_used() -> void:
 	RaceScenePreload.start()

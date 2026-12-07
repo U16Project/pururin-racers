@@ -36,9 +36,10 @@ var _view_label: Label
 var _toast: PanelContainer
 var _toast_label: Label
 var _toast_left := 0.0
-var _quit_dialog: Control
-var _quit_yes: Button
-var _quit_no: Button
+var _menu: Control
+var _menu_buttons: Array[Button] = []
+## メニューを開く前にカーソルがあった所（閉じたら戻す。パドックの出走表など）。
+var _menu_return_focus: WeakRef
 ## 進み具合（0〜1）と、スタート・1着のゴールの位置（0〜1。無いときは負）。
 var _progress_at := 0.0
 var _start_at := -1.0
@@ -50,7 +51,7 @@ func _ready() -> void:
 	layer = 5
 	_build_panel()
 	_build_toast()
-	_build_quit_dialog()
+	_build_menu()
 
 
 func _build_panel() -> void:
@@ -131,7 +132,7 @@ func _build_panel() -> void:
 	_view_label.name = "ViewLabel"
 	_guide_item(guide_b, "L1 R1", "ぷるりん切替")
 	_guide_item(guide_b, "L2 R2", "カメラ回転")
-	_guide_item(guide_b, "B", "終わる")
+	_guide_item(guide_b, "START", "メニュー")
 
 
 func _guide_row(column: VBoxContainer) -> HBoxContainer:
@@ -222,6 +223,11 @@ func is_panel_visible() -> bool:
 	return _panel.visible
 
 
+## 画面の上で、操作盤が占める下端（出していなければ0）。
+func bottom_edge() -> float:
+	return _panel.get_global_rect().end.y if _panel.visible else 0.0
+
+
 static func speed_text(speed: float) -> String:
 	return "×%s" % (str(int(speed)) if is_equal_approx(speed, roundf(speed)) else str(speed))
 
@@ -282,73 +288,79 @@ func _process(delta: float) -> void:
 			_toast.visible = false
 
 
-# ---------------------------------------------------------------- 終わる確認
+# ---------------------------------------------------------------- START のメニュー
 
-func _build_quit_dialog() -> void:
-	_quit_dialog = ColorRect.new()
-	_quit_dialog.name = "ReplayQuitDialog"
-	(_quit_dialog as ColorRect).color = Color(0.0, 0.0, 0.0, 0.6)
-	_quit_dialog.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_quit_dialog.mouse_filter = Control.MOUSE_FILTER_STOP
-	_quit_dialog.visible = false
-	add_child(_quit_dialog)
+func _build_menu() -> void:
+	_menu = ColorRect.new()
+	_menu.name = "ReplayMenu"
+	(_menu as ColorRect).color = Color(0.0, 0.0, 0.0, 0.6)
+	_menu.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_menu.mouse_filter = Control.MOUSE_FILTER_STOP
+	_menu.visible = false
+	add_child(_menu)
 	var center := CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_quit_dialog.add_child(center)
+	_menu.add_child(center)
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", MenuStyle.panel_box(30.0, 22.0))
 	center.add_child(panel)
 	var column := VBoxContainer.new()
-	column.add_theme_constant_override("separation", 20)
+	column.add_theme_constant_override("separation", 14)
 	panel.add_child(column)
-	var message := MenuStyle.bold_label("VTRを終わりますか？", 22)
-	message.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	column.add_child(message)
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 16)
-	column.add_child(row)
-	_quit_yes = MenuStyle.pill_button("終わる", "quiet", 19)
-	_quit_yes.name = "ReplayQuitYes"
-	_quit_yes.custom_minimum_size = Vector2(180.0, 46.0)
-	row.add_child(_quit_yes)
-	_quit_no = MenuStyle.pill_button("やめる", "primary", 19)
-	_quit_no.name = "ReplayQuitNo"
-	_quit_no.custom_minimum_size = Vector2(180.0, 46.0)
-	_quit_no.pressed.connect(close_quit)
-	row.add_child(_quit_no)
-	for button: Button in [_quit_yes, _quit_no]:
-		button.focus_neighbor_left = button.get_path_to(_quit_yes)
-		button.focus_neighbor_right = button.get_path_to(_quit_no)
-		button.focus_neighbor_top = button.get_path_to(button)
-		button.focus_neighbor_bottom = button.get_path_to(button)
+	var title := MenuStyle.bold_label("VTR観戦", 22)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	column.add_child(title)
+	for item: Array in [["ReplayMenuContinue", "再生を続ける", "primary"], ["ReplayMenuPaddock", "パドックへ戻る", "quiet"], ["ReplayMenuQuit", "観戦をやめる", "quiet"]]:
+		var button := MenuStyle.pill_button(item[1], item[2], 19)
+		button.name = item[0]
+		button.custom_minimum_size = Vector2(260.0, 46.0)
+		column.add_child(button)
+		_menu_buttons.append(button)
+	_menu_buttons[0].pressed.connect(close_menu)
+	for i in _menu_buttons.size():
+		var button := _menu_buttons[i]
+		button.focus_neighbor_left = button.get_path_to(button)
+		button.focus_neighbor_right = button.get_path_to(button)
+		button.focus_neighbor_top = button.get_path_to(_menu_buttons[maxi(i - 1, 0)])
+		button.focus_neighbor_bottom = button.get_path_to(_menu_buttons[mini(i + 1, _menu_buttons.size() - 1)])
 
 
-## 確認の窓を開く。はじめのカーソルは「やめる」（うっかり押しても終わらない）。
-func open_quit(on_quit: Callable) -> void:
-	for connection in _quit_yes.pressed.get_connections():
-		_quit_yes.pressed.disconnect(connection["callable"])
-	_quit_yes.pressed.connect(on_quit)
-	_quit_dialog.visible = true
-	_quit_no.grab_focus()
+## START のメニューを開く。はじめのカーソルは「再生を続ける」（うっかり押しても終わらない）。
+func open_menu(on_paddock: Callable, on_quit: Callable) -> void:
+	for pair: Array in [[_menu_buttons[1], on_paddock], [_menu_buttons[2], on_quit]]:
+		var button: Button = pair[0]
+		for connection in button.pressed.get_connections():
+			button.pressed.disconnect(connection["callable"])
+		button.pressed.connect(close_menu)
+		button.pressed.connect(pair[1])
+	var before := _menu.get_viewport().gui_get_focus_owner()
+	_menu_return_focus = weakref(before) if before != null else null
+	_menu.visible = true
+	_menu_buttons[0].grab_focus()
 
 
-func close_quit() -> void:
-	_quit_dialog.visible = false
-	var focused := _quit_dialog.get_viewport().gui_get_focus_owner()
-	if focused != null and _quit_dialog.is_ancestor_of(focused):
+func close_menu() -> void:
+	_menu.visible = false
+	var focused := _menu.get_viewport().gui_get_focus_owner()
+	if focused != null and _menu.is_ancestor_of(focused):
 		focused.release_focus()
+	var before: Control = _menu_return_focus.get_ref() if _menu_return_focus != null else null
+	_menu_return_focus = null
+	if is_instance_valid(before) and before.is_visible_in_tree():
+		before.grab_focus()
 
 
-func is_quit_open() -> bool:
-	return _quit_dialog.visible
+func is_menu_open() -> bool:
+	return _menu.visible
 
 
-## 窓の中で、左右でカーソルを動かす（-1＝終わる、1＝やめる）。
-func move_quit_focus(step: int) -> void:
-	(_quit_yes if step < 0 else _quit_no).grab_focus()
+## メニューの中で、上下でカーソルを動かす（-1＝上、1＝下）。
+func move_menu_focus(step: int) -> void:
+	var index := _menu_buttons.find(_menu.get_viewport().gui_get_focus_owner())
+	_menu_buttons[clampi(index + step, 0, _menu_buttons.size() - 1)].grab_focus()
 
 
-func press_quit_focus() -> void:
-	var focused := _quit_dialog.get_viewport().gui_get_focus_owner()
-	if focused == _quit_yes or focused == _quit_no:
+func press_menu_focus() -> void:
+	var focused := _menu.get_viewport().gui_get_focus_owner()
+	if focused in _menu_buttons:
 		(focused as Button).pressed.emit()

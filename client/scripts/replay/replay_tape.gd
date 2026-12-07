@@ -2,8 +2,10 @@ extends RefCounted
 ## 走りの状態を一定の間隔で残す。再生では数値だけを補間し、着順などの切替は前の記録を使う。
 
 const Config := preload("res://scripts/replay/replay_config.gd")
-const FORMAT_VERSION := 1
+const FORMAT_VERSION := 2
 const FOLDER := "user://replays"
+## 一覧に出す見出し（日時・レースの名前・自分の順位など）を、VTRと同じ名前の小さなファイルに置く（一覧で重いVTRを開かないため）。
+const SUMMARY_EXTENSION := "info"
 const CONTINUOUS := ["progress", "offset", "speed", "actual_speed", "heart", "stamina_ratio", "air_aero", "air_draft", "air_base", "air_rear", "dash_ratio", "boost_ratio"]
 var data: Dictionary = {}
 var _previous: Dictionary = {}
@@ -71,10 +73,16 @@ static func interpolate(a: Dictionary, b: Dictionary, at: float) -> Dictionary:
 			result["runners"][i][key] = lerpf(float(a["runners"][i][key]), float(b["runners"][i][key]), weight)
 	return result
 
-func save_file(path: String) -> Dictionary:
+func save_file(path: String, summary: Dictionary = {}) -> Dictionary:
 	var err := DirAccess.make_dir_recursive_absolute(path.get_base_dir())
 	if err != OK:
 		return {"error": "VTRの保存先を作れません: %s" % err}
+	if not summary.is_empty():
+		var info := FileAccess.open(summary_path(path), FileAccess.WRITE)
+		if info == null:
+			return {"error": "VTRの見出しを保存できません: %s" % FileAccess.get_open_error()}
+		info.store_var(summary)
+		info.close()
 	var bytes := var_to_bytes(data)
 	var file := FileAccess.open_compressed(path, FileAccess.WRITE, FileAccess.COMPRESSION_ZSTD)
 	if file == null:
@@ -103,7 +111,7 @@ static func validate(content: Variant) -> String:
 		return "この版では見られません"
 	if not content.frames is Array or content.frames.is_empty() or not content.header is Dictionary:
 		return "VTRの記録がありません"
-	if not content.header.has_all(["distance_m", "user_gate", "course", "look_config", "course_only"]):
+	if not content.header.has_all(["distance_m", "user_gate", "course", "look_config", "course_only", "label"]) or not content.header.label is Dictionary:
 		return "VTRの画面を作る材料がありません"
 	if not content.header.course is Dictionary or not content.header.look_config is Dictionary or not content.header.course_only is bool:
 		return "VTRのコース・見た目の材料が壊れています"
@@ -112,7 +120,10 @@ static func validate(content: Variant) -> String:
 	if not content.events is Array or not content.results is Array or not (content.result_at is int or content.result_at is float):
 		return "VTRのできごと・結果が壊れています"
 	for event: Variant in content.events:
-		if not event is Dictionary or not event.has_all(["t", "id", "kind"]) or not (event.t is int or event.t is float) or event.kind not in ["dash", "boost", "contact", "goal", "celebration"]:
+		if not event is Dictionary or not event.has_all(["t", "kind"]) or not (event.t is int or event.t is float) or event.kind not in ["countdown", "dash", "boost", "contact", "goal", "celebration"]:
+			return "VTRのできごとが壊れています"
+		# カウントダウンの始まりは、レース全体のできごと（だれのものでもない）。
+		if event.kind != "countdown" and not event.has("id"):
 			return "VTRのできごとが壊れています"
 	var previous_t := -1.0
 	var ids: Array = []
@@ -121,11 +132,13 @@ static func validate(content: Variant) -> String:
 	for entry: Variant in content.header.entries:
 		if not entry is Dictionary or not entry.has_all(["id", "gate", "player", "pururin", "look", "trainer_id", "trainer_name"]):
 			return "VTRの出走表が壊れています"
-		if not entry.pururin is Dictionary or not entry.look is Dictionary or not entry.look.has("primary_color") or str(entry.id) in ids:
+		# オンラインで同じ個体が何体も出るときは、走者ごとの番号（runner_id）で見分ける。
+		var runner_id := str(entry.get("runner_id", entry.id))
+		if not entry.pururin is Dictionary or not entry.look is Dictionary or not entry.look.has("primary_color") or runner_id in ids:
 			return "VTRの個体・見た目が壊れています"
-		ids.append(str(entry.id))
+		ids.append(runner_id)
 	for frame: Variant in content.frames:
-		if not frame is Dictionary or not frame.has_all(["t", "elapsed", "countdown", "started", "over", "gate_shown", "start_marker_shown", "runners"]):
+		if not frame is Dictionary or not frame.has_all(["t", "elapsed", "counting", "countdown", "started", "over", "gate_shown", "start_marker_shown", "runners"]):
 			return "VTRの時刻が壊れています"
 		if not (frame.t is float or frame.t is int) or not is_finite(float(frame.t)) or float(frame.t) <= previous_t or not frame.runners is Array or frame.runners.size() != ids.size():
 			return "VTRの時刻・頭数が合いません"
@@ -139,25 +152,43 @@ static func validate(content: Variant) -> String:
 					return "VTRの走者に数値でない項目があります: " + key
 	return ""
 
-## 保存した日付で期限を決める。他の拡張子や、読めないファイルは削除しない。
-static func prune(now: float, folder: String = FOLDER) -> PackedStringArray:
+static func summary_path(path: String) -> String:
+	return path.get_basename() + "." + SUMMARY_EXTENSION
+
+## 新しいほうから keep 件を残し、それより古いVTR（と見出し）を消す。新しさは、ファイルの名前（保存した時刻）で決める。
+static func prune(keep: int, folder: String = FOLDER) -> PackedStringArray:
 	var errors := PackedStringArray()
-	if not DirAccess.dir_exists_absolute(folder):
-		return errors
-	for name in DirAccess.get_files_at(folder):
-		if name.get_extension() != "vtr":
-			continue
-		var path := folder.path_join(name)
-		var file := FileAccess.open_compressed(path, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)
-		if file == null:
-			errors.append("古いVTRを調べられません: " + path)
-			continue
-		var content: Variant = bytes_to_var(file.get_buffer(file.get_length()))
-		if not content is Dictionary or not content.get("created_unix") is float:
-			errors.append("VTRの保存日が読めません: " + path)
-			continue
-		if now - float(content.created_unix) > Config.number("retention_days") * 86400.0:
-			var err := DirAccess.remove_absolute(path)
+	var paths := _newest_first(folder)
+	for i in range(keep, paths.size()):
+		for target in [paths[i], summary_path(paths[i])]:
+			if not FileAccess.file_exists(target):
+				continue
+			var err := DirAccess.remove_absolute(target)
 			if err != OK:
-				errors.append("古いVTRを消せません: %s (%s)" % [path, err])
+				errors.append("古いVTRを消せません: %s (%s)" % [target, err])
 	return errors
+
+## 一覧：新しい順に、{path, summary, playable}。見出しが無い・版が違うVTRは playable が偽（一覧には出す）。
+static func list(folder: String = FOLDER) -> Array:
+	var rows: Array = []
+	for path: String in _newest_first(folder):
+		var summary: Dictionary = {}
+		var info := FileAccess.open(summary_path(path), FileAccess.READ)
+		if info != null:
+			var content: Variant = info.get_var()
+			if content is Dictionary:
+				summary = content
+		var playable: bool = not summary.is_empty() and summary.get("format_version") == FORMAT_VERSION and summary.get("game_version") == Config.values()["game_version"]
+		rows.append({"path": path, "summary": summary, "playable": playable, "saved_unix": FileAccess.get_modified_time(path)})
+	return rows
+
+static func _newest_first(folder: String) -> Array:
+	var paths: Array = []
+	if not DirAccess.dir_exists_absolute(folder):
+		return paths
+	for name in DirAccess.get_files_at(folder):
+		if name.get_extension() == "vtr":
+			paths.append(folder.path_join(name))
+	# 名前は「保存した時刻（秒）-細かい時刻」なので、名前の数の大きいほうが新しい。
+	paths.sort_custom(func(a: String, b: String) -> bool: return a.get_file().naturalnocasecmp_to(b.get_file()) > 0)
+	return paths

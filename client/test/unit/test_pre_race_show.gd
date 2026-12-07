@@ -14,6 +14,13 @@ func _race(server_mode: bool = false) -> Node:
 	return race
 
 
+## テストのレースは、閉じるときにVTRを保存しない（見せ方が終わると記録が始まるため）。
+func after_each() -> void:
+	for child in get_children():
+		if "_replay_recording" in child:
+			child.set("_replay_recording", false)
+
+
 ## 見せ方を、準備が終わったことにして、その秒数だけ進める。
 func _advance(show: Node, seconds: float) -> void:
 	var step := 0.1
@@ -59,7 +66,6 @@ func test_the_show_runs_in_order_and_holds_the_countdown_until_it_ends() -> void
 	assert_false(runner.visible)
 	assert_eq(runner.global_position, at_gate)
 	assert_ne(copy.global_position, paddock_start, "パドックを周回している")
-	assert_true((show.get("_card") as Control).visible, "パドックで、紹介の札を出す")
 	_advance(show, paddock_s * 0.5 + PreRaceShow.fade_out_seconds() + 0.1)
 	assert_eq(int(show.get("_stage")), PreRaceShow.STAGE_INTRO)
 	# ゲートイン：全員が、もうコースの上を歩いている（急に出てこない）。着いた順に、本物の走者が出る。

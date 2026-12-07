@@ -9,6 +9,7 @@ const PururinRosterConfig := preload("res://scripts/config/pururin_roster_config
 const LocalRaceMath := preload("res://scripts/local_race_math.gd")
 const OnlineSession := preload("res://scripts/online/online_session.gd")
 const LocalRaceScene := preload("res://scenes/local_race.tscn")
+const ReplayTape := preload("res://scripts/replay/replay_tape.gd")
 
 const TEST_PORT := Protocol.DEFAULT_PORT + 1002
 const WAIT_S := 3.0
@@ -35,6 +36,10 @@ func before_each() -> void:
 
 
 func after_each() -> void:
+	# テストのレースは、閉じるときにVTRを保存しない（自分が走るオンラインのレースも記録するため）。
+	for node in get_tree().root.find_children("*", "Node3D", true, false):
+		if "_replay_recording" in node:
+			node.set("_replay_recording", false)
 	Engine.time_scale = 1.0
 	RaceSession.set_course_only(_course_only_before)
 	RaceSession.set_online_entries([])
@@ -746,3 +751,33 @@ func test_quitting_an_online_race_asks_first_and_b_goes_back_to_the_pause_panel(
 	(race.get("_pause_return_button") as Button).pressed.emit()
 	race.call("_set_paused", false)
 	assert_false(confirm_box.visible)
+
+
+## オンラインも、自分が走るレースは VTR に残す（後ろからの画面に替わった所から）。見ているだけのときは残さない。
+func test_my_online_race_is_recorded_from_the_behind_view() -> void:
+	var race := await _view_race(12)
+	race.set_process(false)
+	assert_false(race.get("_replay_recording"))
+	race.get("_pre_race_show").call("finish_now")
+	assert_true(race.get("_replay_recording"))
+	var tape: RefCounted = race.get("_replay_tape")
+	assert_eq(tape.data.header.label, race.call("race_label"))
+	assert_eq(int(tape.data.header.user_gate), int(race.get("_player").get("gate_index")))
+	var runners: Array = race.get("_runners")
+	var waiting: Array = runners.map(func(runner: Node) -> Dictionary: return runner.call("get_online_state"))
+	race.call("_on_online_message", Protocol.message(Protocol.RACE_STATE, {"elapsed": 0.0, "started": false, "entry_wait": 0.0, "countdown": 2.0, "hold": false, "over": false, "runners": waiting}))
+	race.call("_capture_replay_tick", 0.1)
+	assert_eq((tape.data.events as Array).map(func(event: Dictionary) -> String: return str(event.kind)), ["countdown"])
+	var last: Dictionary = tape.data.frames.back()
+	assert_true(bool(last.counting))
+	assert_eq(ReplayTape.validate(tape.data), "", "オンラインのVTRも、そのまま読める")
+	# テストのレースは、閉じるときに保存しない。
+	race.set("_replay_recording", false)
+
+
+func test_watching_an_online_race_is_not_recorded() -> void:
+	var race := await _view_race(99)
+	race.set_process(false)
+	assert_null(race.get("_player"))
+	race.get("_pre_race_show").call("finish_now")
+	assert_false(race.get("_replay_recording"))

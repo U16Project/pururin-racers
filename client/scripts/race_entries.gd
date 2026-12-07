@@ -8,7 +8,6 @@ const Detail := preload("res://scripts/menu/pururin_detail.gd")
 const Portrait := preload("res://scripts/menu/pururin_portrait.gd")
 const TrainerIcon := preload("res://scripts/menu/trainer_icon.gd")
 const InputHelper := preload("res://scripts/input/race_controller_input.gd")
-const RaceScenePreload := preload("res://scripts/race_scene_preload.gd")
 const STYLE_NAMES := {"escape": "逃げ", "pace": "先行", "stalk": "差し", "closer": "追い込み"}
 const ATTRIBUTE_NAMES := {"fire": "火", "water": "水", "earth": "地", "wind": "風"}
 const Stats := preload("res://scripts/config/pururin_stats_config.gd")
@@ -53,7 +52,7 @@ var _pururin_small: HBoxContainer
 var _pururin_small_portrait: Control
 var _pururin_small_name: Label
 var _pururin_small_marks: Control
-var _pururin_small_id := ""
+var _pururin_small_data: Dictionary = {}
 var _switch_hint: Label
 var _start: Button
 var _back: Button
@@ -78,6 +77,9 @@ var overlay_mode := false
 var show_camera_guide := false
 ## 見るだけ（オンライン：進めるのはサーバーなので、「レース開始」「選択に戻る」は出さず、まもなく進むことだけ知らせる）。
 var read_only := false
+## VTR：記録した出走表（個体・トレーナー・見た目は、記録したときのまま）と、自分の枠。空なら、今の出走表を読む。
+var recorded_entries: Array = []
+var recorded_user_gate := -1
 ## オンラインで出走者を待っている間：枠番はまだ決まっていない（「枠未定」と出す）。待っている枠の数だけ「待受中…」の行を足す。
 var gates_unknown := false
 var waiting_rows := 0
@@ -110,9 +112,6 @@ func _ready() -> void:
 		# 下の1行（案内・「出走者を集めています」・「Y 出走表」）を空ける。パドックとゲートインで、高さをそろえる。
 		panel.offset_bottom = -(Style.GUIDE_HEIGHT + 6.0)
 	else:
-		# パドックにいる間に、レースの画面を裏で読み込んでおく（ラボから起動したときは、ラボが自分で始めるので読まない）。
-		if not Session.race_starter.is_valid():
-			RaceScenePreload.start()
 		Style.background(self, "res://assets/ui/race_select_background.jpg")
 		# 画面の名前（パドックと距離）は、上の帯に出す。
 		Style.top_bar(self, "パドック　%d m" % int(Session.selected_distance_m()), Profile.trainer_name())
@@ -148,11 +147,11 @@ func _ready() -> void:
 		body.add_child(list_box)
 	else:
 		body.add_child(list)
-	_entries = Session.field_entries()
+	_entries = recorded_entries.duplicate(true) if _is_recorded() else Session.field_entries()
 	_entries.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return int(a["gate"]) < int(b["gate"]))
 	for entry: Dictionary in _entries:
 		var gate := int(entry["gate"])
-		var pururin := Roster.pururin_by_id(str(entry["id"]))
+		var pururin := _pururin_of(entry)
 		var player := _is_me(entry)
 		var row := Button.new()
 		row.name = "Gate%d" % (gate + 1)
@@ -198,7 +197,7 @@ func _ready() -> void:
 			name_row.add_child(name)
 			name_row.add_child(_control_tag(kind, LIST_TAG_FONT_SIZE, true))
 		# 自分は登録した名前、オンラインのほかの人はその人の名前、CPUはトレーナーの名前。
-		var trainer_name := Profile.trainer_name() if player else (str(entry["trainer_name"]) if int(entry.get("peer_id", 0)) != 0 else str(_trainer_of(entry).get("name", "CPU")))
+		var trainer_name := (str(entry["trainer_name"]) if _is_recorded() else Profile.trainer_name()) if player else (str(entry["trainer_name"]) if int(entry.get("peer_id", 0)) != 0 else str(_trainer_of(entry).get("name", "CPU")))
 		# 属性と脚質は、名前の前に、印も付ける（属性＝詳細パネルと同じ印、脚質＝操作盤と同じ「〈」）。
 		var attribute_id := str(pururin["attribute"])
 		var style_id := str(pururin["running_style"])
@@ -404,10 +403,13 @@ func _show_focused_entry() -> void:
 func _show_entry(entry: Dictionary) -> void:
 	shown_gate = int(entry["gate"])
 	entry_shown.emit(shown_gate)
-	_detail.call("show_pururin", str(entry["id"]))
+	if _is_recorded():
+		_detail.call("show_pururin_data", _pururin_of(entry))
+	else:
+		_detail.call("show_pururin", str(entry["id"]))
 	if _pururin_small != null:
-		_pururin_small_id = str(entry["id"])
-		var pururin := Roster.pururin_by_id(_pururin_small_id)
+		_pururin_small_data = _pururin_of(entry)
+		var pururin := _pururin_small_data
 		_pururin_small_portrait.call("set_pururin", pururin)
 		_pururin_small_name.text = str(pururin.get("display_name", ""))
 		_pururin_small_marks.queue_redraw()
@@ -423,7 +425,7 @@ func _show_entry(entry: Dictionary) -> void:
 	_player_image.visible = player
 	if player:
 		_player_image.call("show_registered")
-		_trainer_name.text = Profile.trainer_name()
+		_trainer_name.text = str(entry["trainer_name"]) if _is_recorded() else Profile.trainer_name()
 		_trainer_name.add_theme_color_override("font_color", Color(0.5, 1, 1))
 		_favorite.text = "プレイヤー操作"
 		_introduction.text = Profile.introduction()
@@ -438,7 +440,7 @@ func _show_entry(entry: Dictionary) -> void:
 		var trainer := _trainer_of(entry)
 		_trainer_image.texture = load(str(trainer.get("portrait_path", "")))
 		_trainer_name.text = str(trainer.get("name", "CPU"))
-		_trainer_name.add_theme_color_override("font_color", Color(0.5, 1, 0.6) if Session.is_default_trainer(shown_gate, str(trainer.get("id", ""))) else Style.COLOR_TEXT)
+		_trainer_name.add_theme_color_override("font_color", Color(0.5, 1, 0.6) if not _is_recorded() and Session.is_default_trainer(shown_gate, str(trainer.get("id", ""))) else Style.COLOR_TEXT)
 		_favorite.text = "得意脚質：" + str(STYLE_NAMES.get(str(trainer.get("favorite_running_style", "")), ""))
 		_introduction.text = str(trainer.get("introduction", ""))
 
@@ -461,7 +463,7 @@ func _make_pururin_small() -> HBoxContainer:
 	_pururin_small_marks.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_pururin_small_marks.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_pururin_small_marks.draw.connect(func() -> void:
-		var pururin := Roster.pururin_by_id(_pururin_small_id)
+		var pururin := _pururin_small_data
 		if pururin.is_empty():
 			return
 		var attribute_id := str(pururin["attribute"])
@@ -496,7 +498,7 @@ func _apply_trainer_large() -> void:
 
 ## オンラインで、その走者を誰が動かすか（Hud の KIND_PLAYER・KIND_CPU）。オフラインは空（札を出さない）。
 func _control_kind(entry: Dictionary) -> String:
-	if not Session.is_online_view() or not entry.has("peer_id"):
+	if not (Session.is_online_view() or _is_recorded()) or not entry.has("peer_id"):
 		return ""
 	return Hud.KIND_PLAYER if int(entry["peer_id"]) != 0 else Hud.KIND_CPU
 
@@ -513,9 +515,20 @@ func _control_tag(kind: String, font_size: int, small: bool = false) -> Control:
 
 ## 自分の走者か。オンラインでは、自分の番号の人だけ（ほかの人も player が真なので、番号で見分ける）。
 func _is_me(entry: Dictionary) -> bool:
+	if _is_recorded():
+		return int(entry["gate"]) == recorded_user_gate
 	if entry.has("peer_id"):
 		return int(entry["peer_id"]) != 0 and int(entry["peer_id"]) == Session.online_view_peer_id()
 	return bool(entry["player"])
+
+
+func _is_recorded() -> bool:
+	return not recorded_entries.is_empty()
+
+
+## その走者の個体（VTRは記録したとき、ふだんは個体の一覧から）。
+func _pururin_of(entry: Dictionary) -> Dictionary:
+	return entry["pururin"] if _is_recorded() else Roster.pururin_by_id(str(entry["id"]))
 
 
 ## その走者のCPUトレーナー。オンラインは出走に書いてあるトレーナー、オフラインはレース選択の枠のトレーナー。
@@ -539,13 +552,6 @@ func _link_focus() -> void:
 		button.focus_neighbor_left = button.get_path_to(_back)
 		button.focus_neighbor_right = button.get_path_to(_start)
 
-## 画面を切り替える。レースへは、裏で読み込んでおいた画面を使う。
-func _navigate(path: String) -> void:
-	if path == RaceScenePreload.SCENE_PATH:
-		RaceScenePreload.go(get_tree())
-	else:
-		get_tree().change_scene_to_file(path)
-
 func start() -> void:
 	if _transitioning or not Session.race_start_problem().is_empty():
 		return
@@ -553,10 +559,9 @@ func start() -> void:
 	UIAudio.play_confirmation()
 	if overlay_mode:
 		start_requested.emit()
-	elif Session.race_starter.is_valid():
-		Session.race_starter.call()
 	else:
-		_navigate(RaceScenePreload.SCENE_PATH)
+		# この画面だけで出すのは、ラボから起動したとき（ラボが自分のレースを始める）。
+		Session.race_starter.call()
 
 func back() -> void:
 	if _transitioning:
@@ -566,7 +571,7 @@ func back() -> void:
 	if overlay_mode:
 		back_requested.emit()
 	else:
-		_navigate("res://scenes/race_select.tscn")
+		get_tree().change_scene_to_file("res://scenes/race_select.tscn")
 
 func _unhandled_input(event: InputEvent) -> void:
 	var viewport := get_viewport()

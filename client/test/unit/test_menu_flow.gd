@@ -136,7 +136,12 @@ func test_mode_select_offers_offline_play_and_friend_race() -> void:
 	assert_eq(screen.find_child("Cards", true, false).get_children().map(func(card: Node) -> String: return str(card.name)), ["StoryButton", "TutorialButton", "OfflineFreeRaceButton", "OnlineFreeRaceButton", "FriendRaceButton", "PururinMakerButton", "VTRWatchButton"])
 	assert_eq(offline.get_node(offline.focus_neighbor_left), tutorial)
 	assert_eq(story.get_node(story.focus_neighbor_bottom), online)
-	assert_eq(friend.get_node(friend.focus_neighbor_bottom), friend)
+	# 2段目は、どのカードからでも、下で VTR観戦 へ移る（真下が空いていても止まらない）。
+	var vtr := screen.find_child("VTRWatchButton", true, false) as Button
+	for name in ["OnlineFreeRaceButton", "FriendRaceButton", "PururinMakerButton"]:
+		var card := screen.find_child(name, true, false) as Button
+		assert_eq(card.get_node(card.focus_neighbor_bottom), vtr, name)
+	assert_eq(vtr.get_node(vtr.focus_neighbor_bottom), vtr)
 	assert_eq((story.find_child("Tag", true, false).find_child("Text", true, false) as Label).text, "準備中")
 	assert_null(screen.find_child("QuitButton", true, false))
 	assert_null(screen.find_child("QuitDialog", true, false))
@@ -176,10 +181,16 @@ func test_mode_cards_peek_scroll_and_return_at_different_heights() -> void:
 		online.grab_focus()
 		await wait_seconds(0.3)
 		assert_eq(view.scroll_vertical, 0)
-	vtr.pressed.emit()
+	# 準備中のカードは、準備中の窓を出し、閉じるとカードへ戻る。
+	var story: Button = screen.find_child("StoryButton", true, false)
+	story.grab_focus()
+	story.pressed.emit()
 	assert_true((screen.find_child("PreparingDialog", true, false) as Control).visible)
 	screen.close_preparing_dialog()
-	assert_eq(get_viewport().gui_get_focus_owner(), vtr)
+	assert_eq(get_viewport().gui_get_focus_owner(), story)
+	# VTR観戦は、もう準備中ではない（一覧の画面へ）。
+	assert_eq((vtr.find_child("Tag", true, false).find_child("Text", true, false) as Label).text, "見る")
+	assert_eq(screen.get("VTR_LIST_SCENE_PATH"), "res://scenes/vtr_list.tscn")
 	screen.free()
 
 

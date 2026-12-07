@@ -9,6 +9,8 @@ const CpuTrainers := preload("res://scripts/config/cpu_trainers_config.gd")
 const MyPururins := preload("res://scripts/config/my_pururins.gd")
 ## VTRを開いている間だけ記録を渡す。レース選択の内容は変更しない。
 static var replay_data: Dictionary = {}
+## VTRを終わったときに戻る画面（VTR観戦の一覧から見たとき）。空なら、レース選択へ。
+static var replay_return_scene := ""
 
 static func is_replay() -> bool:
 	return not replay_data.is_empty()
