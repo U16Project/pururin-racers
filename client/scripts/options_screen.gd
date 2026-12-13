@@ -42,26 +42,42 @@ var _guide_button: Button
 var _next_button: Button
 var _back_button: Button
 var _guide_overlay: Control
-## 下の帯の「←→ 変える」（オプションの行にいるときだけ出す）。
+## 下の帯の「←→ 変える」（オプションの行を選んでいるときだけ出す）。
 var _change_hint: Label
+## 下の帯の「A ○○」の字（ふだんは「決定」、オプションの行の上では「選ぶ」）と、「START 次へ」の案内。
+var _accept_label: Label
+var _start_item: Control
 var _screen_mode_label: Label
 var _screen_mode_index := -1
 var _screen_mode_row: HBoxContainer
-var _screen_direction_down := {"ui_right": false}
 var _quality_button: HBoxContainer
 var _quality_label: Label
 var _quality_note: Label
+var _parts_row: HBoxContainer
 var _parts_label: Label
+## オプションの行は、A で「選んでいる」状態に入ってから ←→ で値を変える。A で決定、B で選ぶ前の値に戻す。
+## 選んでいる行（null ならどれも選んでいない）と、選び始めたときの値。
+var _editing_row: Control
+var _edit_start_value: Variant
+## ←→ を押している間は1回だけ変える（スティックの傾きは何度も届くため、戻すまで数えない）。
+var _edit_direction_down := {"ui_left": false, "ui_right": false}
+## 行ごとの ◀ ▶（選んでいるときだけ見せる）と、行を乗せた板。
+var _row_arrows := {}
+var _row_cards := {}
+## 板の見た目：ふだん・カーソルが乗っている（黄色い枠）・選んでいる（水色の枠と、うすい水色の地）。
+var _card_plain: StyleBoxFlat
+var _card_focused: StyleBoxFlat
+var _card_editing: StyleBoxFlat
 ## ◀ 値 ▶ の幅。いちばん長い値（通常ウィンドウ）が入る幅に合わせる。画質の説明は、板の右寄せで1行に入れる。
 var _selector_width := 0.0
 ## 画質の説明。軽量＝観客席・町・遠くの景色と、太陽の影を出さない（コースと柵だけ）。
 const QUALITY_NOTE_STANDARD := "観客席・町並み・影まで、すべて表示。"
 const QUALITY_NOTE_LIGHT := "コースと柵だけ、影なし。ノートPCなどで重いときに。"
-var _quality_direction_down := {"ui_right": false}
 
 
 func _ready() -> void:
 	_selector_width = _value_width()
+	_build_card_styles()
 	MenuStyle.background(self, BACKGROUND_IMAGE_PATH)
 	MenuStyle.top_bar(self, "オプション設定", TrainerProfile.trainer_name())
 	var layout := HBoxContainer.new()
@@ -100,10 +116,19 @@ func _ready() -> void:
 	UIAudio.bind_button_sound(quit_button, "confirmation")
 	left.add_child(quit_button)
 	_quit_button = quit_button
+	if OS.has_feature("editor"):
+		var photo_button := MenuStyle.pill_button("撮影モード", "secondary", 18)
+		photo_button.name = "PhotoModeButton"
+		photo_button.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/photo_mode.tscn"))
+		left.add_child(photo_button)
+		# 既存の2列の操作を保ち、終了ボタンの下に入口をつなぐ。
+		photo_button.focus_neighbor_top = photo_button.get_path_to(quit_button)
+		photo_button.focus_entered.connect(func(): photo_button.focus_neighbor_right = photo_button.get_path_to(_guide_button))
+		quit_button.set_deferred("focus_neighbor_bottom", quit_button.get_path_to(photo_button))
 
 	# 2. この画面の主役：オプション（画質・ウィンドウサイズ）。
 	column.add_child(MenuStyle.section_title("オプション", 17))
-	# 3つのオプションは、1行ずつ同じ形の板に乗せる（左に名前、右に「◀ 値 ▶」）。
+	# 3つのオプションは、1行ずつ同じ形の板に乗せる（左に名前、右に値。選んでいるときだけ値の左右に ◀ ▶）。
 	var options := VBoxContainer.new()
 	options.name = "OptionCards"
 	options.add_theme_constant_override("separation", CARD_GAP)
@@ -111,6 +136,11 @@ func _ready() -> void:
 	_build_quality_selector(options)
 	_build_screen_mode_selector(options)
 	var parts_row: Control = _build_parts_selector(options)
+	for row: Control in _option_rows():
+		row.gui_input.connect(_option_row_input.bind(row))
+		row.focus_entered.connect(_refresh_row_look.bind(row))
+		row.focus_exited.connect(_on_option_row_focus_exited.bind(row))
+		_refresh_row_look(row)
 	# 3. 操作ガイドは、いちばん下に、小さな入口だけ。
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -135,18 +165,22 @@ func _ready() -> void:
 	_guide_button.pressed.connect(_open_control_guide)
 	UIAudio.bind_button_sound(_guide_button, "confirmation")
 	column.add_child(_guide_button)
+	# 下の帯。ふだんは「A 決定・B 戻る・START 次へ」、オプションの行の上では「A 選ぶ」、
+	# 選んでいるときは「←→ 変える・A 決定・B キャンセル」。
 	var guide := MenuStyle.guide_bar(self)
-	MenuStyle.guide_item(guide, "A", "決定")
-	_back_button = MenuStyle.guide_button(guide, "B", "戻る")
-	_back_button.name = "BackButton"
-	_back_button.pressed.connect(go_to_menu)
-	UIAudio.bind_button_sound(_back_button, "back")
-	MenuStyle.guide_item(guide, "START", "次へ")
 	_change_hint = MenuStyle.label("←→　変える", 16, MenuStyle.COLOR_BAR_DIM)
+	_change_hint.name = "ChangeHint"
 	_change_hint.add_theme_constant_override("outline_size", 0)
 	_change_hint.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	_change_hint.visible = false
 	guide.add_child(_change_hint)
+	_accept_label = MenuStyle.guide_item(guide, "A", "決定")
+	_accept_label.name = "AcceptLabel"
+	_back_button = MenuStyle.guide_button(guide, "B", "戻る")
+	_back_button.name = "BackButton"
+	_back_button.pressed.connect(_on_back_pressed)
+	UIAudio.bind_button_sound(_back_button, "back")
+	_start_item = MenuStyle.guide_item(guide, "START", "次へ").get_parent()
+	_start_item.name = "StartItem"
 	_next_button.focus_neighbor_top = _next_button.get_path_to(_next_button)
 	_next_button.focus_neighbor_bottom = _next_button.get_path_to(_quit_button)
 	_quality_button.focus_neighbor_top = _quality_button.get_path_to(_quality_button)
@@ -157,9 +191,7 @@ func _ready() -> void:
 	parts_row.focus_neighbor_bottom = parts_row.get_path_to(_guide_button)
 	_guide_button.focus_neighbor_top = _guide_button.get_path_to(parts_row)
 	_guide_button.focus_neighbor_bottom = _guide_button.get_path_to(_guide_button)
-	# オプションの行にいるときだけ、下の帯に「←→ 変える」を出す。
-	get_viewport().gui_focus_changed.connect(func(control: Control) -> void:
-		_change_hint.visible = control in [_quality_button, _screen_mode_row, parts_row])
+	get_viewport().gui_focus_changed.connect(func(_control: Control) -> void: _update_guide())
 	_quit_button.focus_neighbor_top = _quit_button.get_path_to(_next_button)
 	_quit_button.focus_neighbor_bottom = _quit_button.get_path_to(_quit_button)
 	for button: Control in [_next_button, _quit_button]:
@@ -176,6 +208,145 @@ func _ready() -> void:
 	layout.offset_right = width * 0.5
 	_build_quit_dialog()
 	_next_button.grab_focus()
+	_update_guide()
+
+
+func _option_rows() -> Array[Control]:
+	return [_quality_button, _screen_mode_row, _parts_row]
+
+
+func is_editing() -> bool:
+	return _editing_row != null
+
+
+## オプションの行への入力。ふだんは A（マウスなら行を押す）で選ぶ状態に入るだけで、←→↑↓ はカーソル移動に任せる。
+## 選んでいる間は、この行がすべての入力を受け持つ（←→ で値、A で決定、B で元に戻す。↑↓ と START は何もしない）。
+func _option_row_input(event: InputEvent, row: Control) -> void:
+	if event is InputEventMouseButton:
+		if event.pressed and event.button_index == MOUSE_BUTTON_LEFT and _editing_row != row:
+			row.grab_focus()
+			begin_edit(row)
+			row.accept_event()
+		return
+	if not row.has_focus():
+		return
+	if _editing_row != row:
+		if _is_accept(event):
+			begin_edit(row)
+			row.accept_event()
+		return
+	if _is_accept(event):
+		end_edit(true)
+	elif event.is_action_pressed("ui_cancel") or RaceControllerInput.is_cancel_pressed(event):
+		end_edit(false)
+	else:
+		for action: String in _edit_direction_down:
+			if not event.is_action(action):
+				continue
+			var down := event.is_action_pressed(action, true, true)
+			if down and not _edit_direction_down[action] and not event.is_echo():
+				var changed := _change_value(row, -1 if action == "ui_left" else 1)
+				var is_pad := event is InputEventJoypadButton or event is InputEventJoypadMotion
+				if row != _screen_mode_row or screen_mode_sound_key(is_pad, changed) == "selection_cycle":
+					UIAudio.play_selection_cycle()
+			_edit_direction_down[action] = down
+	row.accept_event()
+
+
+func _is_accept(event: InputEvent) -> bool:
+	return event.is_action_pressed("ui_accept") or RaceControllerInput.is_accept_pressed(event)
+
+
+func begin_edit(row: Control) -> void:
+	_editing_row = row
+	_edit_start_value = _row_value(row)
+	_edit_direction_down = {"ui_left": false, "ui_right": false}
+	UIAudio.play_confirmation()
+	_refresh_row_look(row)
+	_update_guide()
+
+
+## 選ぶのを終える。keep なら今の値のまま、そうでなければ選び始めたときの値へ戻す。
+func end_edit(keep: bool, play_sound: bool = true) -> void:
+	var row := _editing_row
+	if row == null:
+		return
+	_editing_row = null
+	if not keep:
+		_restore_row_value(row, _edit_start_value)
+	if play_sound:
+		if keep:
+			UIAudio.play_confirmation()
+		else:
+			UIAudio.play_back()
+	_refresh_row_look(row)
+	_update_guide()
+
+
+## マウスでよそを押して、選んでいる行からカーソルが外れたときは、今の値で決める。
+func _on_option_row_focus_exited(row: Control) -> void:
+	if _editing_row == row:
+		end_edit(true, false)
+	_refresh_row_look(row)
+
+
+## 下の帯の「B」。選んでいるときはキャンセル（音は帯のボタンが鳴らす）、ふだんは前の画面へ。
+func _on_back_pressed() -> void:
+	if is_editing():
+		end_edit(false, false)
+	else:
+		go_to_menu()
+
+
+## 値を1つ動かす。画質と相手の自作部品は2つの値の切り替え、ウィンドウサイズは向きの方へ回す。変わったら true。
+func _change_value(row: Control, direction: int) -> bool:
+	if row == _quality_button:
+		step_quality()
+		return true
+	if row == _screen_mode_row:
+		var previous := _screen_mode_index
+		_cycle_screen_mode(direction)
+		return _screen_mode_index != previous
+	flip_hide_remote_parts()
+	return true
+
+
+func _row_value(row: Control) -> Variant:
+	if row == _quality_button:
+		return RaceSession.is_course_only()
+	if row == _screen_mode_row:
+		return DisplayServer.window_get_mode()
+	return PartsSettings.hidden()
+
+
+func _restore_row_value(row: Control, value: Variant) -> void:
+	if row == _quality_button:
+		RaceSession.set_course_only(value)
+		_update_quality_text()
+	elif row == _screen_mode_row:
+		if DisplayServer.window_get_mode() != value:
+			DisplayServer.window_set_mode(value)
+		_sync_screen_mode()
+	else:
+		PartsSettings.set_hidden(value)
+		_update_parts_text()
+
+
+func _refresh_row_look(row: Control) -> void:
+	var editing := row == _editing_row
+	var card: PanelContainer = _row_cards[row]
+	card.add_theme_stylebox_override("panel", _card_editing if editing else (_card_focused if row.has_focus() else _card_plain))
+	for arrow: Button in _row_arrows[row]:
+		arrow.modulate.a = 1.0 if editing else 0.0
+		arrow.mouse_filter = Control.MOUSE_FILTER_STOP if editing else Control.MOUSE_FILTER_IGNORE
+
+
+func _update_guide() -> void:
+	var editing := is_editing()
+	_change_hint.visible = editing
+	_accept_label.text = "選ぶ" if not editing and get_viewport().gui_get_focus_owner() in _option_rows() else "決定"
+	_back_button.text = "キャンセル" if editing else "戻る"
+	_start_item.visible = not editing
 
 
 func step_quality() -> void:
@@ -189,19 +360,6 @@ func _update_quality_text() -> void:
 		_quality_note.text = QUALITY_NOTE_LIGHT if RaceSession.is_course_only() else QUALITY_NOTE_STANDARD
 
 
-func _quality_input(event: InputEvent) -> void:
-	if not _quality_button.has_focus():
-		return
-	for action in ["ui_right"]:
-		if event.is_action(action):
-			var down := event.is_action_pressed(action, true, true)
-			if down and not _quality_direction_down[action] and not event.is_echo():
-				step_quality()
-				UIAudio.play_selection_cycle()
-			_quality_direction_down[action] = down
-			_quality_button.accept_event()
-
-
 func _build_quality_selector(column: VBoxContainer) -> void:
 	var row := HBoxContainer.new()
 	row.name = "QualityButton"
@@ -209,8 +367,6 @@ func _build_quality_selector(column: VBoxContainer) -> void:
 	row.focus_mode = Control.FOCUS_ALL
 	row.custom_minimum_size = Vector2(364, ROW_HEIGHT)
 	row.add_theme_constant_override("separation", 4)
-	row.gui_input.connect(_quality_input)
-	row.focus_exited.connect(func(): _quality_direction_down = {"ui_right": false})
 	# 画質の板には、行の下に、今の画質で何が変わるか（いつ選ぶとよいか）を小さく入れる。
 	var card := _option_card(column, row)
 	var inside := VBoxContainer.new()
@@ -237,7 +393,7 @@ func _build_quality_selector(column: VBoxContainer) -> void:
 	caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(caption)
-	row.add_child(_screen_mode_button("◀", "PreviousQualityButton", -1, true))
+	row.add_child(_arrow_button(row, "◀", "PreviousQualityButton", -1))
 	_quality_label = MenuStyle.bold_label("", VALUE_FONT_SIZE)
 	_quality_label.name = "QualityLabel"
 	_quality_label.custom_minimum_size.x = _selector_width - ARROWS_WIDTH
@@ -245,7 +401,7 @@ func _build_quality_selector(column: VBoxContainer) -> void:
 	_quality_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_quality_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(_quality_label)
-	row.add_child(_screen_mode_button("▶", "NextQualityButton", 1, true))
+	row.add_child(_arrow_button(row, "▶", "NextQualityButton", 1))
 	_update_quality_text()
 
 
@@ -289,7 +445,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	if RaceControllerInput.is_menu_pressed(event):
 		# 「次へ」に付けた START の目印のとおり、Start で次へ進む。
 		viewport.set_input_as_handled()
-		RaceControllerInput.activate_control(_next_button)
+		RaceControllerInput.press_shortcut(_next_button)
 	elif event.is_action_pressed("ui_cancel") or RaceControllerInput.is_cancel_pressed(event):
 		UIAudio.play_back()
 		viewport.set_input_as_handled()
@@ -304,8 +460,6 @@ func _build_screen_mode_selector(menu: VBoxContainer) -> void:
 	_screen_mode_row = row
 	row.focus_mode = Control.FOCUS_ALL
 	row.custom_minimum_size = Vector2(364.0, ROW_HEIGHT)
-	row.gui_input.connect(_screen_mode_gui_input)
-	row.focus_exited.connect(func(): _screen_direction_down = {"ui_right": false})
 	row.add_theme_constant_override("separation", 4)
 	_option_card(menu, row).add_child(row)
 	var caption := MenuStyle.label("ウィンドウサイズ", 17, MenuStyle.COLOR_TEXT)
@@ -314,7 +468,7 @@ func _build_screen_mode_selector(menu: VBoxContainer) -> void:
 	caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(caption)
-	row.add_child(_screen_mode_button("◀", "PreviousModeButton", -1))
+	row.add_child(_arrow_button(row, "◀", "PreviousModeButton", -1))
 	_screen_mode_label = MenuStyle.bold_label("通常ウィンドウ", 19)
 	_screen_mode_label.name = "ModeLabel"
 	_screen_mode_label.custom_minimum_size.x = _selector_width - ARROWS_WIDTH
@@ -322,12 +476,12 @@ func _build_screen_mode_selector(menu: VBoxContainer) -> void:
 	_screen_mode_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_screen_mode_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(_screen_mode_label)
-	row.add_child(_screen_mode_button("▶", "NextModeButton", 1))
+	row.add_child(_arrow_button(row, "▶", "NextModeButton", 1))
 	_sync_screen_mode()
 
 
-func _screen_mode_button(text: String, node_name: String, direction: int, quality: bool = false, on_press: Callable = Callable()) -> Button:
-	# 矢印は箱なしの小さな印だけ。押せる広さは保ち、乗せると白く光る。
+## 行の ◀ ▶。箱なしの小さな印だけ。押せる広さは保ち、乗せると白く光る。選んでいるときだけ見え、押せる。
+func _arrow_button(row: Control, text: String, node_name: String, direction: int) -> Button:
 	var button := Button.new()
 	button.text = text
 	button.name = node_name
@@ -340,36 +494,12 @@ func _screen_mode_button(text: String, node_name: String, direction: int, qualit
 	for state in ["font_hover_color", "font_pressed_color", "font_hover_pressed_color"]:
 		button.add_theme_color_override(state, MenuStyle.COLOR_TEXT)
 	button.pressed.connect(func() -> void:
-		if on_press.is_valid():
-			on_press.call()
-			UIAudio.play_arrow_click()
-			return
-		if quality:
-			step_quality()
-			UIAudio.play_arrow_click()
-			return
-		var previous := _screen_mode_index
-		_cycle_screen_mode(direction)
-		if _screen_mode_index != previous:
+		if _change_value(row, direction):
 			UIAudio.play_arrow_click())
+	if not _row_arrows.has(row):
+		_row_arrows[row] = []
+	_row_arrows[row].append(button)
 	return button
-
-
-func _screen_mode_gui_input(event: InputEvent) -> void:
-	if not _screen_mode_row.has_focus():
-		return
-	for action in ["ui_right"]:
-		if not event.is_action(action):
-			continue
-		var down := event.is_action_pressed(action, true, true)
-		if down and not _screen_direction_down[action] and not event.is_echo():
-			var previous := _screen_mode_index
-			_cycle_screen_mode(1)
-			var sound_key := screen_mode_sound_key(event is InputEventJoypadButton or event is InputEventJoypadMotion, _screen_mode_index != previous)
-			if sound_key == "selection_cycle":
-				UIAudio.play_selection_cycle()
-		_screen_direction_down[action] = down
-		_screen_mode_row.accept_event()
 
 
 func _process(_delta: float) -> void:
@@ -403,29 +533,38 @@ func _cycle_screen_mode(direction: int) -> void:
 	_sync_screen_mode()
 
 
-# オプション1つぶんの板。カーソルが乗ると、板そのものが黄色い枠に変わる。
-func _option_card(parent: Control, focus_owner: Control) -> PanelContainer:
-	var card := PanelContainer.new()
-	card.name = str(focus_owner.name) + "Card"
-	var plain := StyleBoxFlat.new()
-	plain.bg_color = Color(1.0, 1.0, 1.0, 0.06)
-	plain.set_corner_radius_all(10)
-	var focused := MenuStyle.focus_box()
-	for style: StyleBox in [plain, focused]:
+## 板の見た目3つ。カーソルが乗ると板そのものが黄色い枠に、選ぶと水色の枠とうすい水色の地に変わる。
+func _build_card_styles() -> void:
+	_card_plain = StyleBoxFlat.new()
+	_card_plain.bg_color = Color(1.0, 1.0, 1.0, 0.06)
+	_card_plain.set_corner_radius_all(10)
+	_card_focused = MenuStyle.focus_box()
+	_card_editing = MenuStyle.focus_box()
+	_card_editing.draw_center = true
+	_card_editing.bg_color = Color(MenuStyle.COLOR_ACCENT, 0.16)
+	_card_editing.border_color = MenuStyle.COLOR_ACCENT
+	_card_editing.set_border_width_all(3)
+	for style: StyleBox in [_card_plain, _card_focused, _card_editing]:
 		style.content_margin_left = 16.0
 		style.content_margin_right = 6.0
 		style.content_margin_top = 0.0
 		style.content_margin_bottom = 0.0
-	card.add_theme_stylebox_override("panel", plain)
-	focus_owner.focus_entered.connect(func() -> void: card.add_theme_stylebox_override("panel", focused))
-	focus_owner.focus_exited.connect(func() -> void: card.add_theme_stylebox_override("panel", plain))
+
+
+# オプション1つぶんの板。見た目は _refresh_row_look で、カーソルと選んでいるかに合わせて変える。
+func _option_card(parent: Control, focus_owner: Control) -> PanelContainer:
+	var card := PanelContainer.new()
+	card.name = str(focus_owner.name) + "Card"
+	card.add_theme_stylebox_override("panel", _card_plain)
+	_row_cards[focus_owner] = card
 	parent.add_child(card)
 	return card
 
-# 相手の自作部品：ほかの2つと同じ「◀ 値 ▶」の行。←→ で切り替わる。
+# 相手の自作部品：ほかの2つと同じ形の行（表示する・表示しない）。
 func _build_parts_selector(parent: Control) -> HBoxContainer:
 	var row := HBoxContainer.new()
 	row.name = "HideRemoteParts"
+	_parts_row = row
 	row.focus_mode = Control.FOCUS_ALL
 	row.custom_minimum_size.y = ROW_HEIGHT
 	row.add_theme_constant_override("separation", 4)
@@ -435,7 +574,7 @@ func _build_parts_selector(parent: Control) -> HBoxContainer:
 	caption.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(caption)
-	row.add_child(_screen_mode_button("◀", "PreviousPartsButton", -1, false, flip_hide_remote_parts))
+	row.add_child(_arrow_button(row, "◀", "PreviousPartsButton", -1))
 	_parts_label = MenuStyle.bold_label("", VALUE_FONT_SIZE)
 	_parts_label.name = "PartsLabel"
 	_parts_label.custom_minimum_size.x = _selector_width - ARROWS_WIDTH
@@ -443,14 +582,8 @@ func _build_parts_selector(parent: Control) -> HBoxContainer:
 	_parts_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_parts_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(_parts_label)
-	row.add_child(_screen_mode_button("▶", "NextPartsButton", 1, false, flip_hide_remote_parts))
+	row.add_child(_arrow_button(row, "▶", "NextPartsButton", 1))
 	_update_parts_text()
-	row.gui_input.connect(func(event: InputEvent) -> void:
-		for action in ["ui_right"]:
-			if event.is_action_pressed(action, false, true):
-				flip_hide_remote_parts()
-				UIAudio.play_selection_cycle()
-				row.accept_event())
 	return row
 
 

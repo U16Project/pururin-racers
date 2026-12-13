@@ -102,7 +102,7 @@ func test_runtime_pipeline_delivers_canonical_event_and_polls_corrected_state() 
 	assert_true(receiver.events.any(func(event): return RaceInput.is_accept_pressed(event)))
 	Input.parse_input_event(axis(4, -0.9))
 	await get_tree().process_frame
-	assert_almost_eq(RaceInput.look_vector().y, -0.9, 0.001)
+	assert_almost_eq(RaceInput.camera_stick(JOY_AXIS_RIGHT_X, JOY_AXIS_RIGHT_Y).y, -0.9, 0.001)
 	assert_true(RaceInput.brake_pressed())
 	Input.parse_input_event(button(2, false))
 	await get_tree().process_frame

@@ -33,6 +33,9 @@ var _time_label: Label
 var _total_label: Label
 var _progress: Control
 var _view_label: Label
+var _follow_guide: HBoxContainer
+var _free_guide: HBoxContainer
+var _free_view_label: Label
 var _toast: PanelContainer
 var _toast_label: Label
 var _toast_left := 0.0
@@ -99,6 +102,9 @@ func _build_panel() -> void:
 	_speed_chip.name = "SpeedChip"
 	_speed_chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	top.add_child(_speed_chip)
+	_free_view_label = MenuStyle.label("自由カメラ", 13, MenuStyle.COLOR_BAR_DIM)
+	top.add_child(_free_view_label)
+	_free_view_label.hide()
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(spacer)
@@ -127,12 +133,26 @@ func _build_panel() -> void:
 	_guide_item(guide_a, "◀▶", "5秒（長押しで早送り）")
 	_guide_item(guide_a, "▲▼", "再生速度")
 	_guide_item(guide_a, "SELECT", "操作盤表示切替")
-	var guide_b := _guide_row(column)
-	_view_label = _guide_item(guide_b, "Y", "")
+	_follow_guide = _guide_row(column)
+	_view_label = _guide_item(_follow_guide, "Y", "通常視点")
 	_view_label.name = "ViewLabel"
-	_guide_item(guide_b, "L1 R1", "ぷるりん切替")
-	_guide_item(guide_b, "L2 R2", "カメラ回転")
-	_guide_item(guide_b, "START", "メニュー")
+	_guide_item(_follow_guide, "L1 R1", "ぷるりん切替")
+	_guide_item(_follow_guide, "L2 R2", "スライド")
+	_guide_item(_follow_guide, "X", "自由カメラ")
+	_guide_item(_follow_guide, "START", "メニュー")
+	_free_guide = _guide_row(column)
+	_guide_item(_free_guide, "X", "追うカメラへ")
+	_guide_item(_free_guide, "L1 R1", "上下")
+	_guide_item(_free_guide, "L2 R2", "スライド")
+	_guide_item(_free_guide, "START", "メニュー")
+	_free_guide.hide()
+
+
+func show_camera_guide(free_camera: bool) -> void:
+	_follow_guide.visible = not free_camera
+	_free_guide.visible = free_camera
+	_free_view_label.visible = free_camera
+
 
 
 func _guide_row(column: VBoxContainer) -> HBoxContainer:
@@ -205,7 +225,7 @@ func show_state(state: String, speed: float, at: float, total: float, view_name:
 	_panel_style.border_color = Color(COLOR_SCAN, 0.75) if _scanning else COLOR_BORDER
 	_progress_at = clampf(at / total, 0.0, 1.0) if total > 0.0 else 0.0
 	_progress.queue_redraw()
-	_view_label.text = "視点切替（現在：%s）" % view_name
+	_view_label.text = view_name
 
 
 ## 進み具合の線の目印（秒）。無いときは負。

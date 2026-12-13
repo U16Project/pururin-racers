@@ -31,7 +31,7 @@ const BUNTING_COLORS := [
 const BUNTING_FLAG_WIDTH_M := 0.62
 const BUNTING_FLAG_DROP_M := 0.62
 ## 紋章の旗の絵の大きさ（ピクセル）。
-const BANNER_TEXTURE_SIZE := Vector2i(96, 225)
+const BANNER_TEXTURE_SIZE := Vector2i(384, 900)
 ## 紋章に並べる属性（上・左・右・下）。
 const BANNER_ATTRIBUTES := ["fire", "water", "wind", "earth"]
 
@@ -170,40 +170,40 @@ static func attribute_color(attribute: String) -> Color:
 static func banner_image(color: Color) -> Image:
 	var width := BANNER_TEXTURE_SIZE.x
 	var height := BANNER_TEXTURE_SIZE.y
-	# 寸法は、横幅128ピクセルのときの値で書いてある。
+	# 従来の横幅128基準の形を保ち、SVGの描画で丸の境目の色を混ぜる。
 	var unit := float(width) / 128.0
-	var image := Image.create(width, height, false, Image.FORMAT_RGBA8)
 	var middle := Vector2(width * 0.5, height * 0.373)
 	var ring := 50.0 * unit
-	var dots := [
-		[middle + Vector2(0.0, -26.0) * unit, attribute_color(BANNER_ATTRIBUTES[0])],
-		[middle + Vector2(-24.0, 0.0) * unit, attribute_color(BANNER_ATTRIBUTES[1])],
-		[middle + Vector2(24.0, 0.0) * unit, attribute_color(BANNER_ATTRIBUTES[2])],
-		[middle + Vector2(0.0, 26.0) * unit, attribute_color(BANNER_ATTRIBUTES[3])],
-	]
 	var edge := 7.0 * unit
-	for y in height:
+	var notch := float(height) - ring
+	var svg := '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d">' % [width, height]
+	svg += '<path fill="#%s" d="M0 0H%dV%dL%f %fL0 %dZ"/>' % [COLOR_GOLD.to_html(false), width, height, width * 0.5, notch, height]
+	var side_bottom := float(height) - edge - edge * ring / (width * 0.5)
+	svg += '<path fill="#%s" d="M%f %fH%fV%fL%f %fL%f %fZ"/>' % [color.to_html(false), edge, edge, width - edge, side_bottom, width * 0.5, notch - edge, edge, side_bottom]
+	svg += _banner_circle(middle, ring + 3.0 * unit, COLOR_GOLD)
+	svg += _banner_circle(middle, ring - 3.0 * unit, COLOR_WHITE)
+	var offsets := [Vector2(0, -26), Vector2(-24, 0), Vector2(24, 0), Vector2(0, 26)]
+	for i in BANNER_ATTRIBUTES.size():
+		svg += _banner_circle(middle + offsets[i] * unit, 17.0 * unit, attribute_color(BANNER_ATTRIBUTES[i]))
+	svg += '</svg>'
+	var image := Image.new()
+	var error := image.load_svg_from_string(svg)
+	assert(error == OK, "旗の紋章を描画できません")
+	# 外周だけは従来どおり不透明／透明の二択。ALPHA_SCISSORの境界を変えず、
+	# 透明画素にも金色を残して、縮小時に黒いにじみが出ないようにする。
+	for y in range(floori(notch), height):
 		for x in width:
-			# 下のふち。まん中ほど、上へ切れこむ。
 			var cut := float(height) - ring + absf(float(x) - width * 0.5) * ring / (width * 0.5)
 			if float(y) > cut:
-				image.set_pixel(x, y, Color(0.0, 0.0, 0.0, 0.0))
-				continue
-			var pixel := color
-			if float(x) < edge or float(x) >= float(width) - edge or float(y) < edge or float(y) > cut - edge:
-				pixel = COLOR_GOLD
-			var here := Vector2(float(x), float(y))
-			var from_middle := here.distance_to(middle)
-			if from_middle < ring:
-				pixel = COLOR_WHITE
-			if absf(from_middle - ring) < 3.0 * unit:
-				pixel = COLOR_GOLD
-			for dot: Array in dots:
-				if here.distance_to(dot[0]) < 17.0 * unit:
-					pixel = dot[1]
-			image.set_pixel(x, y, pixel)
+				image.set_pixel(x, y, Color(COLOR_GOLD, 0.0))
+			elif image.get_pixel(x, y).a < 1.0:
+				image.set_pixel(x, y, COLOR_GOLD)
 	image.generate_mipmaps()
 	return image
+
+
+static func _banner_circle(center: Vector2, radius: float, color: Color) -> String:
+	return '<circle cx="%f" cy="%f" r="%f" fill="#%s"/>' % [center.x, center.y, radius, color.to_html(false)]
 
 
 ## 紋章の旗を1枚、上のふちのまん中が top に来るように下げる。facing は、布の表の向き。

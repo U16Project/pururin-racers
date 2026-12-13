@@ -36,11 +36,11 @@ const COLOR_BUTTON_TEXT := Color(0.914, 0.933, 0.984, 1.0)
 const COLOR_SELECTED := Color(0.373, 0.839, 0.902, 1.0)
 const COLOR_SELECTED_TEXT := Color(0.043, 0.106, 0.165, 1.0)
 const BUTTON_RADIUS := 12
-## カーソルの枠の太さ・中の明るさ・外側の光。
-const FOCUS_WIDTH := 3
-const COLOR_FOCUS_FILL := Color(1.0, 1.0, 1.0, 0.04)
-const COLOR_FOCUS_GLOW := Color(1.0, 0.847, 0.302, 0.25)
-const FOCUS_GLOW_SIZE := 6
+## カーソルの枠：うすい黄色の細い線（そのまわりを、ButtonFeel が光の帯で回す）。
+const FOCUS_WIDTH := 2
+const COLOR_FOCUS_RING := Color(1.0, 0.847, 0.302, 0.55)
+## この印のあるボタンは、カーソルが乗っても明るくしない（文字の色を変えて目立たせる）。
+const FOCUS_KEEP_COLOR_META := &"focus_keep_color"
 ## レース中は、従来の透明な地と幅4の枠を使う。
 const RACE_FOCUS_WIDTH := 4
 const BAR_HEIGHT := 64.0
@@ -61,15 +61,13 @@ static func box(color: Color, radius: int = 10, margin_x: float = 22.0, margin_y
 	return style
 
 
-## 選んでいる部品に、うすい白・黄色の枠・外側の小さな光を重ねる。
+## 選んでいる部品に、黄色の枠を重ねる（レースの外では、うすい細い線。光の帯は ButtonFeel が回す）。
 static func focus_box(radius: int = 10, expand: float = 3.0, race: bool = false) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
-	style.bg_color = Color(0.0, 0.0, 0.0, 0.0) if race else COLOR_FOCUS_FILL
-	style.border_color = COLOR_FOCUS
+	# 中は塗らない（明るさは ButtonFeel が上げる）。
+	style.draw_center = false
+	style.border_color = COLOR_FOCUS if race else COLOR_FOCUS_RING
 	style.set_border_width_all(RACE_FOCUS_WIDTH if race else FOCUS_WIDTH)
-	if not race:
-		style.shadow_color = COLOR_FOCUS_GLOW
-		style.shadow_size = FOCUS_GLOW_SIZE
 	style.set_corner_radius_all(radius)
 	style.set_expand_margin_all(expand)
 	return style
@@ -332,6 +330,10 @@ static func style_pill_button(button: BaseButton, kind: String, font_size: int, 
 		button.add_theme_color_override(state, text)
 	for state in ["font_pressed_color", "font_hover_pressed_color"]:
 		button.add_theme_color_override(state, down_text)
+	# 文字だけに見えるボタン（暗い地に水色の文字）は、カーソルが乗ったら、文字を枠と同じ黄色にする（明るくはしない）。
+	if kind == "secondary" and not race:
+		button.add_theme_color_override("font_focus_color", COLOR_FOCUS)
+		button.set_meta(FOCUS_KEEP_COLOR_META, true)
 	button.add_theme_color_override("font_disabled_color", Color(text, 0.35))
 	button.add_theme_stylebox_override("normal", _pill(normal, Color(1, 1, 1, 0.18), radius, border))
 	button.add_theme_stylebox_override("hover", _pill(normal.lightened(0.12), Color(1, 1, 1, 0.35), radius, border))

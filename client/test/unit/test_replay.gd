@@ -11,6 +11,7 @@ const Roster := preload("res://scripts/config/pururin_roster_config.gd")
 const Math := preload("res://scripts/local_race_math.gd")
 const Gate := preload("res://scripts/presentation/start_gate.gd")
 const ReplayPanel := preload("res://scripts/replay/replay_panel.gd")
+const CameraConfig := preload("res://scripts/config/race_camera_config.gd")
 const Camera := preload("res://scripts/local_race_camera.gd")
 const ListScene := preload("res://scenes/vtr_list.tscn")
 const PreRaceShow := preload("res://scripts/presentation/pre_race_show.gd")
@@ -18,8 +19,10 @@ var _folder := "user://test_replay_%d" % Time.get_ticks_usec()
 
 func after_each() -> void:
 	Session.replay_data = {}
-	for key: Key in [KEY_LEFT, KEY_RIGHT]:
+	for key: Key in [KEY_LEFT, KEY_RIGHT, KEY_SHIFT, KEY_W, KEY_A, KEY_S, KEY_D, KEY_Q, KEY_E, KEY_COMMA, KEY_PERIOD]:
 		_hold_key(key, false)
+	for axis: JoyAxis in [JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y, JOY_AXIS_RIGHT_X, JOY_AXIS_RIGHT_Y, JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT]:
+		_camera_axis(axis, 0.0)
 	if DirAccess.dir_exists_absolute(_folder):
 		for name in DirAccess.get_files_at(_folder):
 			DirAccess.remove_absolute(_folder.path_join(name))
@@ -251,7 +254,7 @@ func test_speed_hold_scan_display_and_quit_controls() -> void:
 	assert_true(race.get("_replay_playing"))
 	# 視点の名前は、カメラの今の視点。
 	var view_label := panel.find_child("ViewLabel", true, false) as Label
-	assert_eq(view_label.text, "視点切替（現在：%s）" % Camera.VIEW_NAMES[Camera.View.DEFAULT])
+	assert_eq(view_label.text, Camera.VIEW_NAMES[Camera.View.DEFAULT])
 	# SELECT：全表示 → VTR操作盤のみ非表示 → 全部非表示 → 全表示。押すたびに札が出る。
 	var ui: CanvasLayer = race.get_node("UI")
 	for mode in [1, 2, 0]:
@@ -479,3 +482,400 @@ func test_replay_returns_to_the_intro_and_keeps_the_gate_in_list() -> void:
 	assert_true(list.visible)
 	# 導入をとばすと、また記録のはじめから再生する。
 	_finish_intro(race)
+
+## 実際の入力部品へスティックを入れる。テスト後は必ず中立へ戻す。
+func _camera_axis(axis: JoyAxis, value: float) -> void:
+	var event := InputEventJoypadMotion.new()
+	event.device = 0
+	event.axis = axis
+	event.axis_value = value
+	Input.parse_input_event(event)
+	Input.flush_buffered_events()
+
+
+func _replay_camera() -> Camera3D:
+	var target := Node3D.new()
+	add_child_autofree(target)
+	var camera := Camera3D.new()
+	camera.set_script(Camera)
+	add_child_autofree(camera)
+	camera.set_process(false)
+	camera.set("input_allowed", func() -> bool: return true)
+	camera.call("set_follow_target", target)
+	camera.call("enable_replay")
+	return camera
+
+
+func test_follow_controls_and_independent_resets_in_replay_and_live() -> void:
+	for replay: bool in [false, true]:
+		var camera := _replay_camera()
+		camera.set("replay_enabled", replay)
+		var dt := Config.number("sample_interval_s")
+		var distance := CameraConfig.number("camera_move_mps") * dt
+		var angle := CameraConfig.number("camera_turn_radps") * dt
+		var start := camera.position
+		_camera_axis(JOY_AXIS_LEFT_Y, -1.0)
+		camera.call("_process", dt)
+		_camera_axis(JOY_AXIS_LEFT_Y, 0.0)
+		assert_almost_eq(camera.position.z, start.z - distance, 0.0001)
+		_camera_axis(JOY_AXIS_LEFT_X, 1.0)
+		camera.call("_process", dt)
+		_camera_axis(JOY_AXIS_LEFT_X, 0.0)
+		var expected := Basis(Vector3.UP, angle) * Vector3(0.0, start.y, start.z - distance)
+		assert_true(camera.position.is_equal_approx(expected))
+		var target: Node3D = camera.get("_target")
+		assert_true((-camera.basis.z).is_equal_approx((target.position + Vector3.UP * Camera.LOOK_TARGET_HEIGHT_M - expected).normalized()))
+		var moved := camera.position
+		_camera_axis(JOY_AXIS_RIGHT_X, 1.0)
+		camera.call("_process", dt)
+		_camera_axis(JOY_AXIS_RIGHT_X, 0.0)
+		assert_true(camera.position.is_equal_approx(moved))
+		var turned := camera.basis
+		camera.call("_process", dt)
+		assert_true(camera.basis.is_equal_approx(turned))
+		_hold_key(KEY_E, true)
+		camera.call("_process", dt)
+		_hold_key(KEY_E, false)
+		assert_true(camera.basis.is_equal_approx(turned), "スライドは向きを変えない")
+		assert_almost_eq(camera.position.distance_to(moved), distance, 0.0001)
+		camera.call("_camera_input", _key(KEY_F))
+		assert_eq(camera.get("_back_offset"), 0.0)
+		assert_eq(camera.get("_yaw_offset"), 0.0)
+		assert_almost_eq(float(camera.get("_lateral_offset")), distance, 0.0001)
+		assert_true((camera.get("_look_offset") as Vector2).is_equal_approx(Vector2(-angle, 0.0)))
+		camera.call("_camera_input", _key(KEY_R))
+		assert_eq(camera.get("_look_offset"), Vector2.ZERO)
+		assert_almost_eq(float(camera.get("_lateral_offset")), distance, 0.0001)
+		# Yは3種類のずれを消さない。
+		camera.set("_back_offset", -distance)
+		camera.set("_yaw_offset", angle)
+		camera.set("_look_offset", Vector2(angle, angle))
+		camera.call("_camera_input", _pad(JOY_BUTTON_Y))
+		assert_eq(camera.get("view"), Camera.View.FAR)
+		assert_almost_eq(float(camera.get("_back_offset")), -distance, 0.0001)
+		assert_eq(camera.get("_yaw_offset"), angle)
+		assert_eq(camera.get("_look_offset"), Vector2(angle, angle))
+		_hold_key(KEY_Q, true)
+		_hold_key(KEY_E, true)
+		camera.call("_process", dt)
+		_hold_key(KEY_Q, false)
+		_hold_key(KEY_E, false)
+		assert_eq(camera.get("_lateral_offset"), 0.0)
+		assert_almost_eq(float(camera.get("_back_offset")), -distance, 0.0001)
+		assert_eq(camera.get("_yaw_offset"), angle)
+		assert_eq(camera.get("_look_offset"), Vector2(angle, angle))
+
+
+
+func test_replay_free_camera_keeps_pose_moves_horizontally_and_clamps_height() -> void:
+	var camera := _replay_camera()
+	var start := camera.transform
+	camera.call("replay_input", _key(KEY_Z))
+	assert_true(camera.get("replay_free"))
+	assert_true(camera.transform.is_equal_approx(start))
+	var dt := Config.number("sample_interval_s")
+	_camera_axis(JOY_AXIS_RIGHT_X, 1.0)
+	_camera_axis(JOY_AXIS_RIGHT_Y, -1.0)
+	camera.call("_process", dt)
+	_camera_axis(JOY_AXIS_RIGHT_X, 0.0)
+	_camera_axis(JOY_AXIS_RIGHT_Y, 0.0)
+	assert_true(camera.position.is_equal_approx(start.origin))
+	var before := camera.position
+	var yaw := camera.rotation.y
+	_camera_axis(JOY_AXIS_LEFT_Y, -1.0)
+	camera.call("_process", dt)
+	_camera_axis(JOY_AXIS_LEFT_Y, 0.0)
+	var expected := before + Basis(Vector3.UP, yaw) * Vector3.FORWARD * CameraConfig.number("camera_move_mps") * dt
+	assert_true(camera.position.is_equal_approx(expected))
+	assert_almost_eq(camera.position.y, before.y, 0.0001)
+	before = camera.position
+	_hold_key(KEY_PERIOD, true)
+	camera.call("_process", dt)
+	_hold_key(KEY_PERIOD, false)
+	assert_almost_eq(camera.position.y, before.y + CameraConfig.number("camera_vertical_mps") * dt, 0.0001)
+	assert_almost_eq(camera.position.x, before.x, 0.0001)
+	assert_almost_eq(camera.position.z, before.z, 0.0001)
+	_hold_key(KEY_COMMA, true)
+	camera.call("_process", (camera.position.y + 1.0) / CameraConfig.number("camera_vertical_mps"))
+	_hold_key(KEY_COMMA, false)
+	assert_almost_eq(camera.position.y, CameraConfig.number("camera_min_height_m"), 0.0001)
+	camera.call("replay_input", _key(KEY_Z))
+	assert_false(camera.get("replay_free"))
+	assert_eq(camera.get("_look_offset"), Vector2.ZERO)
+	assert_true(camera.transform.is_equal_approx(start))
+
+
+func test_free_analog_slide_entry_resets_and_restores_follow_offsets() -> void:
+	var camera := _replay_camera()
+	var target: Node3D = camera.get("_target")
+	camera.set("_back_offset", 1.0)
+	camera.set("_yaw_offset", 0.3)
+	camera.set("_lateral_offset", 0.5)
+	camera.set("_look_offset", Vector2(0.2, 0.1))
+	camera.call("_apply")
+	var entry := camera.transform
+	camera.call("replay_input", _pad(JOY_BUTTON_X))
+	var dt := Config.number("sample_interval_s")
+	for strength: float in [0.5, 1.0]:
+		camera.call("replay_input", _pad(JOY_BUTTON_LEFT_STICK))
+		_camera_axis(JOY_AXIS_LEFT_Y, -strength)
+		camera.call("_process", dt)
+		_camera_axis(JOY_AXIS_LEFT_Y, 0.0)
+		var expected := entry.origin + Basis(Vector3.UP, camera.rotation.y) * Vector3.FORWARD * strength * CameraConfig.number("camera_move_mps") * dt
+		assert_true(camera.position.is_equal_approx(expected))
+	var before := camera.position
+	var basis := camera.basis
+	_hold_key(KEY_E, true)
+	camera.call("_process", dt)
+	_hold_key(KEY_E, false)
+	assert_true(camera.position.is_equal_approx(before + Basis(Vector3.UP, camera.rotation.y) * Vector3.RIGHT * CameraConfig.number("camera_move_mps") * dt))
+	assert_true(camera.basis.is_equal_approx(basis))
+	var pose := camera.transform
+	_hold_key(KEY_Q, true)
+	_hold_key(KEY_E, true)
+	camera.call("_process", dt)
+	_hold_key(KEY_Q, false)
+	_hold_key(KEY_E, false)
+	camera.call("replay_input", _pad(JOY_BUTTON_Y))
+	assert_true(camera.transform.is_equal_approx(pose))
+	var mouse := InputEventMouseMotion.new()
+	mouse.relative = Vector2(12.0, 8.0)
+	mouse.button_mask = MOUSE_BUTTON_MASK_RIGHT
+	camera.call("replay_input", mouse)
+	var rotated := camera.basis
+	camera.call("replay_input", _key(KEY_F))
+	assert_true(camera.position.is_equal_approx(entry.origin))
+	assert_true(camera.basis.is_equal_approx(rotated))
+	camera.position += Vector3.ONE
+	before = camera.position
+	camera.call("replay_input", _key(KEY_R))
+	assert_true(camera.position.is_equal_approx(before))
+	assert_true(camera.basis.is_equal_approx(entry.basis))
+	target.position += Vector3(10.0, 0.0, 10.0)
+	pose = camera.transform
+	camera.call("set_follow_target", target)
+	assert_true(camera.transform.is_equal_approx(pose))
+	assert_eq(camera.get("_target"), target)
+	camera.call("replay_input", _pad(JOY_BUTTON_X))
+	assert_true(camera.transform.is_equal_approx(Transform3D(entry.basis, entry.origin + target.position)))
+
+
+
+func test_replay_keyboard_mouse_pitch_limits_and_input_lock() -> void:
+	var camera := _replay_camera()
+	var start := camera.transform
+	for key: Key in [KEY_A, KEY_D, KEY_W]:
+		_hold_key(key, true)
+		camera.call("_process", Config.number("sample_interval_s"))
+		_hold_key(key, false)
+		assert_true(camera.transform.is_equal_approx(start), "Shiftなしは見回さない")
+	_hold_key(KEY_SHIFT, true)
+	_hold_key(KEY_S, true)
+	camera.call("replay_input", _key(KEY_S))
+	camera.call("_process", Config.number("sample_interval_s"))
+	_hold_key(KEY_S, false)
+	_hold_key(KEY_SHIFT, false)
+	assert_eq(camera.get("view"), Camera.View.DEFAULT, "Shift+SでYを押さない")
+	assert_gt(camera.position.z, start.origin.z)
+	var mouse := InputEventMouseMotion.new()
+	mouse.relative = Vector2(10.0, -10.0)
+	mouse.button_mask = MOUSE_BUTTON_MASK_RIGHT
+	var before := camera.position
+	camera.call("replay_input", mouse)
+	assert_true(camera.position.is_equal_approx(before))
+	assert_eq(camera.get("_look_offset"), -mouse.relative * CameraConfig.number("camera_mouse_rad_per_pixel"))
+	camera.call("replay_input", _pad(JOY_BUTTON_X))
+	for sign_value: float in [-1.0, 1.0]:
+		mouse.relative.y = sign_value * 100000.0
+		camera.call("replay_input", mouse)
+		assert_almost_eq(camera.rotation.x, -sign_value * deg_to_rad(CameraConfig.number("camera_pitch_limit_deg")), 0.0001)
+	camera.set("input_allowed", func() -> bool: return false)
+	var pose := camera.transform
+	camera.call("replay_input", _key(KEY_Z))
+	_hold_key(KEY_SHIFT, true)
+	_hold_key(KEY_W, true)
+	camera.call("_process", 1.0)
+	_hold_key(KEY_W, false)
+	_hold_key(KEY_SHIFT, false)
+	assert_true(camera.get("replay_free"))
+	assert_true(camera.transform.is_equal_approx(pose))
+
+
+func test_replay_free_camera_keeps_play_seek_guides_and_menu_lock() -> void:
+	var race := _long_replay()
+	var camera := race.get_node("Camera3D") as Camera3D
+	var panel: CanvasLayer = race.get("_replay_panel")
+	race.call("_replay_input", _key(KEY_Z))
+	var pose := camera.transform
+	var target: Node3D = camera.get("_target")
+	race.call("_replay_input", _pad(JOY_BUTTON_A))
+	assert_false(race.get("_replay_playing"))
+	for key: Key in [KEY_RIGHT, KEY_LEFT]:
+		var clock: float = race.get("_replay_clock")
+		_hold_key(key, true)
+		race.call("_process_replay", Config.number("hold_s") * 0.5)
+		_hold_key(key, false)
+		race.call("_process_replay", 0.0)
+		assert_almost_eq(float(race.get("_replay_clock")), clock + Config.number("seek_s") * (1.0 if key == KEY_RIGHT else -1.0), 0.0001)
+		assert_true(camera.transform.is_equal_approx(pose))
+	assert_true(panel.get("_free_guide").visible)
+	assert_false(panel.get("_follow_guide").visible)
+	assert_eq(panel.get("_free_view_label").text, "自由カメラ")
+	assert_false(_guide_text(panel.get("_free_guide")).contains("速さ"))
+	assert_eq(camera.get("_target"), target)
+	race.call("_replay_input", _pad(JOY_BUTTON_A))
+	assert_true(race.get("_replay_playing"))
+	race.call("_process_replay", Config.number("sample_interval_s"))
+	assert_true(camera.transform.is_equal_approx(pose))
+	race.call("_replay_input", _pad(JOY_BUTTON_START))
+	race.call("_replay_input", _key(KEY_Z))
+	assert_true(camera.get("replay_free"))
+	race.call("_replay_input", _pad(JOY_BUTTON_START))
+	race.call("_replay_input", _key(KEY_Z))
+	race.call("_process_replay", 0.0)
+	assert_true(panel.get("_follow_guide").visible)
+	assert_false(panel.get("_free_guide").visible)
+	race.call("_replay_input", _key(KEY_Z))
+	race.call("_back_to_replay_paddock")
+	assert_false(camera.get("replay_free"))
+	assert_eq(camera.get("_look_offset"), Vector2.ZERO)
+	race.call("_replay_input", _key(KEY_Z))
+	assert_false(camera.get("replay_free"), "導入は操作を受けない")
+
+
+func test_shared_camera_config_validation_and_removed_replay_setting() -> void:
+	assert_true(CameraConfig.validate(CameraConfig.values()).is_empty())
+	for key: String in CameraConfig.values():
+		var data := CameraConfig.values().duplicate(true)
+		data.erase(key)
+		assert_false(CameraConfig.validate(data).is_empty(), key + " 必須")
+		for invalid: Variant in [-1.0, INF, "bad"]:
+			data = CameraConfig.values().duplicate(true)
+			data[key] = invalid
+			assert_false(CameraConfig.validate(data).is_empty(), key + " 範囲・型")
+	var unknown := CameraConfig.values().duplicate(true)
+	unknown.camera_unknown = 1.0
+	assert_false(CameraConfig.validate(unknown).is_empty())
+	var replay_data := Config.values().duplicate(true)
+	replay_data.camera_speed_steps = [1.0]
+	assert_false(Config.validate(replay_data).is_empty())
+
+func _guide_text(node: Node) -> String:
+	var result: String = node.text if node is Label else ""
+	for child in node.get_children():
+		result += _guide_text(child)
+	return result
+
+
+
+func test_live_x_keeps_camera_and_stick_does_not_steer_but_dpad_and_touch_do() -> void:
+	var camera := _replay_camera()
+	camera.set("replay_enabled", false)
+	var pose := camera.transform
+	camera.call("_unhandled_input", _pad(JOY_BUTTON_X))
+	assert_false(camera.get("replay_free"))
+	assert_true(camera.transform.is_equal_approx(pose))
+	var race_input = load("res://scripts/input/race_controller_input.gd")
+	var touch = load("res://scripts/input/touch_pad_input.gd")
+	_camera_axis(JOY_AXIS_LEFT_X, 1.0)
+	assert_eq(race_input.line_axis(), 0.0)
+	_camera_axis(JOY_AXIS_LEFT_X, 0.0)
+	for direction: float in [-1.0, 1.0]:
+		touch.set_axis(JOY_AXIS_LEFT_X, direction)
+		assert_eq(race_input.line_axis(), direction)
+		assert_eq(race_input.camera_stick(JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y), Vector2.ZERO)
+		touch.set_axis(JOY_AXIS_LEFT_X, 0.0)
+		var event := _pad(JOY_BUTTON_DPAD_LEFT if direction < 0.0 else JOY_BUTTON_DPAD_RIGHT)
+		Input.parse_input_event(event)
+		Input.flush_buffered_events()
+		assert_eq(race_input.line_axis(), direction)
+		event = event.duplicate()
+		event.pressed = false
+		Input.parse_input_event(event)
+		Input.flush_buffered_events()
+
+
+
+func test_replay_camera_guides_fit_in_the_existing_panel_width() -> void:
+	var panel := ReplayPanel.new()
+	add_child_autofree(panel)
+	for free_camera: bool in [false, true]:
+		panel.call("show_camera_guide", free_camera)
+		panel.call("show_state", "pause", 1.0, 0.0, 60.0, "自由カメラ" if free_camera else "上方視点")
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var row: HBoxContainer = panel.get("_free_guide" if free_camera else "_follow_guide")
+		var style: StyleBoxFlat = panel.get("_panel_style")
+		assert_lte(row.get_combined_minimum_size().x, ReplayPanel.PANEL_WIDTH - style.content_margin_left - style.content_margin_right, "案内を2行に収める")
+
+
+func test_replay_follow_offsets_and_y_keep_the_recorded_goal_orbit() -> void:
+	var camera := _replay_camera()
+	var target: Node3D = camera.get("_target")
+	var script := GDScript.new()
+	script.source_code = "extends Node3D\nfunc is_finished() -> bool:\n\treturn true\n"
+	script.reload()
+	target.set_script(script)
+	var seconds := Camera.GOAL_VIEW_DELAY_S + Camera.GOAL_SWING_SECONDS
+	camera.call("set_follow_target", target, seconds)
+	var dt := Config.number("sample_interval_s")
+	_camera_axis(JOY_AXIS_LEFT_X, 1.0)
+	camera.call("_process", dt)
+	_camera_axis(JOY_AXIS_LEFT_X, 0.0)
+	var forward := Basis(Vector3.UP, Camera.goal_orbit_angle(seconds) + CameraConfig.number("camera_turn_radps") * dt) * Vector3.FORWARD
+	var settings: Dictionary = Camera.VIEW_SETTINGS[Camera.View.DEFAULT]
+	var expected := -forward * float(settings.back) + Vector3.UP * float(settings.height)
+	assert_true(camera.position.is_equal_approx(expected))
+	camera.call("set_follow_target", target, seconds)
+	assert_true(camera.position.is_equal_approx(expected), "追うカメラのずれは時刻移動でも残す")
+	camera.call("replay_input", _pad(JOY_BUTTON_Y))
+	settings = Camera.VIEW_SETTINGS[Camera.View.FAR]
+	expected = -forward * float(settings.back) + Vector3.UP * float(settings.height)
+	assert_true(camera.position.is_equal_approx(expected), "Yでもゴール後の回り込みは続く")
+	camera.call("replay_input", _pad(JOY_BUTTON_X))
+	camera.call("replay_input", _pad(JOY_BUTTON_X))
+	assert_eq(camera.get("view"), Camera.View.FAR)
+	assert_true(camera.position.is_equal_approx(expected))
+
+
+func test_view_change_keeps_distance_offset_at_the_view_boundary() -> void:
+	var camera := _replay_camera()
+	var original_offset := Camera.BACK_MIN_M - float(Camera.VIEW_SETTINGS[Camera.View.OVERHEAD].back)
+	camera.set("view", Camera.View.OVERHEAD)
+	camera.set("_back_offset", original_offset)
+	camera.call("replay_input", _pad(JOY_BUTTON_Y))
+	camera.call("_process", Config.number("sample_interval_s"))
+	assert_eq(camera.get("_back_offset"), original_offset)
+	camera.call("replay_input", _pad(JOY_BUTTON_Y))
+	camera.call("replay_input", _pad(JOY_BUTTON_Y))
+	assert_eq(camera.get("view"), Camera.View.OVERHEAD)
+	assert_almost_eq(camera.position.z, Camera.BACK_MIN_M, 0.0001)
+
+
+func test_live_keyboard_shift_and_mouse_keep_offsets_and_limit_pitch() -> void:
+	var camera := _replay_camera()
+	camera.set("replay_enabled", false)
+	var pose := camera.transform
+	for key: Key in [KEY_W, KEY_A, KEY_D]:
+		_hold_key(key, true)
+		camera.call("_process", Config.number("sample_interval_s"))
+		_hold_key(key, false)
+		assert_true(camera.transform.is_equal_approx(pose))
+	var dt := Config.number("sample_interval_s")
+	_hold_key(KEY_SHIFT, true)
+	_hold_key(KEY_W, true)
+	camera.call("_process", dt)
+	_hold_key(KEY_W, false)
+	_hold_key(KEY_SHIFT, false)
+	assert_almost_eq(camera.position.z, pose.origin.z - CameraConfig.number("camera_move_mps") * dt, 0.0001)
+	var position_before := camera.position
+	var mouse := InputEventMouseMotion.new()
+	mouse.button_mask = MOUSE_BUTTON_MASK_RIGHT
+	for sign_value: float in [-1.0, 1.0]:
+		mouse.relative = Vector2(0.0, sign_value * 100000.0)
+		camera.call("_camera_input", mouse)
+		assert_true(camera.position.is_equal_approx(position_before))
+		assert_lte(absf(camera.rotation.x), deg_to_rad(CameraConfig.number("camera_pitch_limit_deg")) + 0.0001)
+	camera.call("_camera_input", _key(KEY_R))
+	assert_eq(camera.get("_look_offset"), Vector2.ZERO)
+	assert_true(camera.position.is_equal_approx(position_before))

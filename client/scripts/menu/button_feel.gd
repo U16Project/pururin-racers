@@ -1,6 +1,6 @@
 extends Node
 ## メニューのボタンの動き（2026-11-12、ボタンスタジオで決めた値）。レース中の画面には付けない。
-## ・カーソルが乗ったボタンを、少し大きくする。
+## ・カーソルが乗ったボタンを、少し大きくして、明るくする。枠のまわりを光の帯が回り、文字は少し大きくしたり戻したりする（2026-12-08）。
 ## ・押した瞬間に、ボタンを一瞬縮めて、明るく光らせる。
 ## ・画面が切り替わるときは、前の画面をすっと暗くしてから、次の画面を出す。
 ## 画面のない起動（テスト・サーバー）では、何もしない。
@@ -16,8 +16,12 @@ const PRESS_S := 0.12
 const FADE_S := 0.25
 ## 押してから、この秒数のうちに画面が切り替わったら、押した画面の写しを暗くして見せる。
 const SNAPSHOT_KEEP_S := 0.6
+## START などの近道で押したとき：カーソルをそのボタンへ移してから、この秒数のあとに押す（どれを押したか見えるように）。
+const SHORTCUT_S := 0.2
 const RACE_SCENE_PATH := "res://scenes/local_race.tscn"
 const RaceEntries := preload("res://scripts/race_entries.gd")
+const FocusEffect := preload("res://scripts/menu/focus_effect.gd")
+const RaceControllerInput := preload("res://scripts/input/race_controller_input.gd")
 
 var _enabled := false
 var _focused: WeakRef
@@ -26,6 +30,8 @@ var _shot: TextureRect
 var _shade: ColorRect
 var _shot_msec := 0
 var _fade_tween: Tween
+## 近道で押すのを待っている間（重ねて押させない）。
+var _shortcut_waiting := false
 
 
 func _ready() -> void:
@@ -74,9 +80,31 @@ func _on_focus_changed(control: Control) -> void:
 	if is_instance_valid(before) and before != control:
 		_scale_to(before, 1.0)
 	_focused = null
-	if control is BaseButton and not _in_race(control):
+	if not is_instance_valid(control) or _in_race(control):
+		return
+	# 光の帯・明るさ・文字の動きは、付けた部品が自分で持ち、カーソルが外れたら自分で元に戻る。
+	FocusEffect.attach(control)
+	if control is BaseButton:
 		_focused = weakref(control)
 		_scale_to(control, FOCUS_SCALE)
+
+
+## 近道（START など）で押す：カーソルが別の所にあれば、先にそのボタンへ移し、少し見せてから押す。
+## ここで引き受けたら true（もうカーソルがあるボタン・画面のない起動・レース中の画面は false で、呼んだ側がすぐ押す）。
+func press_shortcut(button: BaseButton) -> bool:
+	if not _enabled or _in_race(button):
+		return false
+	if _shortcut_waiting:
+		return true
+	if button.has_focus():
+		return false
+	button.grab_focus()
+	_shortcut_waiting = true
+	get_tree().create_timer(SHORTCUT_S).timeout.connect(func() -> void:
+		_shortcut_waiting = false
+		if is_instance_valid(button) and button.is_visible_in_tree() and not button.disabled:
+			RaceControllerInput.activate_control(button))
+	return true
 
 
 func _scale_to(control: Control, target: float) -> void:
@@ -107,7 +135,7 @@ func _on_pressed(button: BaseButton) -> void:
 	tween.tween_property(button, "scale", rest * PRESS_SCALE, PRESS_S * 0.5)
 	tween.parallel().tween_property(button, "modulate", PRESS_FLASH, PRESS_S * 0.5)
 	tween.tween_property(button, "scale", rest, PRESS_S * 0.5)
-	tween.parallel().tween_property(button, "modulate", Color.WHITE, PRESS_S * 0.5)
+	tween.parallel().tween_property(button, "modulate", FocusEffect.rest_modulate(button), PRESS_S * 0.5)
 
 
 ## 画面が切り替わった：押した直後なら、前の画面の写しを暗くしてから、次の画面を明るくする。そうでなければ、暗い所から明るくする。

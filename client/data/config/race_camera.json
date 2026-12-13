@@ -1,0 +1,9 @@
+{
+  "camera_move_mps": 8.0,
+  "camera_turn_radps": 1.2,
+  "camera_mouse_rad_per_pixel": 0.004,
+  "camera_pitch_limit_deg": 80.0,
+  "camera_min_height_m": 0.3,
+  "camera_vertical_mps": 8.0,
+  "camera_deadzone": 0.25
+}

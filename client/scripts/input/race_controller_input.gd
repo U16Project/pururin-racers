@@ -38,7 +38,7 @@ static func line_axis() -> float:
 		axis += 1.0
 	if not is_zero_approx(axis):
 		return axis
-	return _deadzone(axis_value(JOY_AXIS_LEFT_X))
+	return _deadzone(TouchPadInput.axis_value(JOY_AXIS_LEFT_X))
 
 
 static func notch_axis() -> float:
@@ -89,29 +89,15 @@ static func _is_key_just_pressed(event: InputEvent, keycode: Key) -> bool:
 	return event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == keycode
 
 
-## 見回しのキー。W は後ろを見る。
-const LOOK_LEFT_KEY := KEY_A
-const LOOK_RIGHT_KEY := KEY_D
-const LOOK_BACK_KEY := KEY_W
-
-## 見回しは右スティックを優先し、倒していなければキーの向きを返す。
-static func look_vector() -> Vector2:
-	var stick := Vector2(axis_value(JOY_AXIS_RIGHT_X), axis_value(JOY_AXIS_RIGHT_Y))
-	if stick.length() >= STICK_DEADZONE:
-		return stick
-	if Input.is_key_pressed(KEY_SHIFT):
-		return Vector2.ZERO
-	var keys := Vector2.ZERO
-	if Input.is_physical_key_pressed(LOOK_LEFT_KEY):
-		keys.x -= 1.0
-	if Input.is_physical_key_pressed(LOOK_RIGHT_KEY):
-		keys.x += 1.0
-	if Input.is_physical_key_pressed(LOOK_BACK_KEY):
-		keys.y += 1.0
-	return keys.normalized()
+## カメラのスティックは本物のパッドだけ。タッチの左軸は走者のコース寄せ専用。
+static func camera_stick(x_axis: JoyAxis, y_axis: JoyAxis) -> Vector2:
+	var options := _options()
+	if options != null:
+		return Vector2(options.axis_value(x_axis), options.axis_value(y_axis)).limit_length()
+	return Vector2(Input.get_joy_axis(DEVICE, x_axis), Input.get_joy_axis(DEVICE, y_axis)).limit_length()
 
 
-## 追う子を、順位の前（-1）・後ろ（1）へ切り替える。
+## 追うぷるりんを、順位の前（-1）・後ろ（1）へ切り替える。
 static func camera_follow_step(event: InputEvent) -> int:
 	if is_button_pressed(event, JOY_BUTTON_LEFT_SHOULDER) or _is_key_just_pressed(event, KEY_COMMA):
 		return -1
@@ -120,7 +106,7 @@ static func camera_follow_step(event: InputEvent) -> int:
 	return 0
 
 
-## 押している間の回転。引き金の深さを使い、Q・E は全押しと同じ。
+## 押している間の引き金。カメラではスライド、パドックでは回転に使う。引き金の深さを使い、Q・E は全押しと同じ。
 static func camera_turn() -> Vector2:
 	var left := maxf(0.0, axis_value(JOY_AXIS_TRIGGER_LEFT))
 	var right := maxf(0.0, axis_value(JOY_AXIS_TRIGGER_RIGHT))
@@ -207,6 +193,17 @@ static func activate_control(control: Control) -> bool:
 		button.button_pressed = true if button.button_group != null else not button.button_pressed
 	button.emit_signal("pressed")
 	return true
+
+
+## START などの近道で、カーソルの無いボタンを押す。先にカーソルをそのボタンへ移し、どれを押したか見えてから押す
+## （その動きは ButtonFeel が受け持つ。画面のない起動では、すぐ押す）。押せないボタンなら false。
+static func press_shortcut(control: Control) -> bool:
+	if not control is BaseButton or not control.is_visible_in_tree() or (control as BaseButton).disabled:
+		return false
+	var feel := control.get_tree().root.get_node_or_null("ButtonFeel")
+	if feel != null and bool(feel.call("press_shortcut", control)):
+		return true
+	return activate_control(control)
 
 
 static func _deadzone(value: float) -> float:

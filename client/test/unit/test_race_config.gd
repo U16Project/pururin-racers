@@ -4,6 +4,7 @@ const Config := preload("res://scripts/config/local_race_config.gd")
 const LocalRaceMath := preload("res://scripts/local_race_math.gd")
 const CourseBuilder := preload("res://scripts/course_builder.gd")
 const DraftHudFormatter := preload("res://scripts/presentation/draft_hud_formatter.gd")
+const TrackMath := preload("res://scripts/track_math.gd")
 const GoalVisual := preload("res://scripts/presentation/goal_visual.gd")
 
 const _RaceSessionForSetup := preload("res://scripts/race_session.gd")
@@ -115,25 +116,25 @@ func test_rejects_inconsistent_notches_and_ranges() -> void:
 	data.heart_rate_min_bpm = data.heart_rate_normal_max_bpm + 1
 	assert_false(Config.validate(data).is_empty())
 
-func test_goal_repositions_without_duplicate_nodes_and_supports_width() -> void:
+func test_goal_repositions_without_duplicate_nodes_and_uses_track_width() -> void:
 	var track := Path3D.new()
 	track.curve = Curve3D.new()
 	track.curve.add_point(Vector3.ZERO)
 	track.curve.add_point(Vector3(0, 0, -100))
 	add_child_autofree(track)
 	var visual := GoalVisual.new()
-	visual.place(track, 10.0, 15.0)
+	visual.place(track, 10.0)
 	var gate := track.get_node(GoalVisual.ROOT_NAME) as Node3D
 	assert_eq(track.get_child_count(), 1)
-	assert_almost_eq(visual.span_m(), 15.0 + GoalVisual.POST_MARGIN_M * 2.0, 0.0001)
-	assert_eq((gate.get_node("GroundLine") as MeshInstance3D).mesh.size.x, 15.0)
+	assert_almost_eq(visual.span_m(), TrackMath.TRACK_WIDTH_M + GoalVisual.POST_MARGIN_M * 2.0, 0.0001)
+	assert_eq((gate.get_node("GroundLine") as MeshInstance3D).mesh.size.x, TrackMath.TRACK_WIDTH_M)
 	var first_position := gate.position
-	visual.place(track, 40.0, 20.0)
+	visual.place(track, 40.0)
 	# 置き直しても、門は1つだけ。
 	assert_eq(track.get_child_count(), 1)
 	var moved := track.get_node(GoalVisual.ROOT_NAME) as Node3D
-	assert_almost_eq(visual.span_m(), 20.0 + GoalVisual.POST_MARGIN_M * 2.0, 0.0001)
-	assert_eq((moved.get_node("GroundLine") as MeshInstance3D).mesh.size.x, 20.0)
+	assert_almost_eq(visual.span_m(), TrackMath.TRACK_WIDTH_M + GoalVisual.POST_MARGIN_M * 2.0, 0.0001)
+	assert_eq((moved.get_node("GroundLine") as MeshInstance3D).mesh.size.x, TrackMath.TRACK_WIDTH_M)
 	assert_gt(first_position.distance_to(moved.position), 29.0)
 
 func test_goal_counts_the_passes_left_before_the_finish_for_every_route() -> void:
@@ -161,7 +162,7 @@ func test_goal_shows_the_lap_plate_until_the_final_lap() -> void:
 	track.curve.add_point(Vector3(0, 0, -100))
 	add_child_autofree(track)
 	var visual := GoalVisual.new()
-	visual.place(track, 10.0, 15.0)
+	visual.place(track, 10.0)
 	var gate := track.get_node(GoalVisual.ROOT_NAME) as Node3D
 	var goal_text := gate.get_node("PlateTextFront") as Label3D
 	var lap_text := gate.get_node("LapTextFront") as Label3D
@@ -174,7 +175,7 @@ func test_goal_shows_the_lap_plate_until_the_final_lap() -> void:
 	assert_true(lap_text.visible)
 	assert_eq(lap_text.text, GoalVisual.LAP_TEXT_FORMAT % 1)
 	# 置き直しても、残りの周の表示は引きつぐ。
-	visual.place(track, 40.0, 15.0)
+	visual.place(track, 40.0)
 	gate = track.get_node(GoalVisual.ROOT_NAME) as Node3D
 	assert_true((gate.get_node("LapTextBack") as Label3D).visible)
 	assert_false((gate.get_node("GroundLine") as Node3D).visible)
@@ -191,12 +192,12 @@ func test_red_carpet_lies_past_the_goal_line_only_on_the_final_lap() -> void:
 	track.curve.add_point(Vector3(0, 0, -100))
 	add_child_autofree(track)
 	var visual := GoalVisual.new()
-	visual.place(track, 10.0, 15.0)
+	visual.place(track, 10.0)
 	var gate := track.get_node(GoalVisual.ROOT_NAME) as Node3D
 	var carpet := gate.get_node("Carpet") as MeshInstance3D
 	var mesh := carpet.mesh as PlaneMesh
 	# コースの幅いっぱい、長さは決めたぶん。
-	assert_almost_eq(mesh.size.x, 15.0, 0.001)
+	assert_almost_eq(mesh.size.x, TrackMath.TRACK_WIDTH_M, 0.001)
 	assert_almost_eq(mesh.size.y, GoalVisual.CARPET_LENGTH_M, 0.001)
 	# 門の中では、手前（走者が来る側）がプラスZ。じゅうたんは、その反対（走り抜ける先）に敷く。
 	assert_almost_eq(carpet.position.z, -GoalVisual.CARPET_LENGTH_M * 0.5, 0.001)
@@ -207,7 +208,7 @@ func test_red_carpet_lies_past_the_goal_line_only_on_the_final_lap() -> void:
 	for tag: String in ["CarpetEdgeL", "CarpetEdgeR"]:
 		var edge := gate.get_node(tag) as MeshInstance3D
 		assert_almost_eq((edge.mesh as PlaneMesh).size.y, GoalVisual.CARPET_LENGTH_M, 0.001)
-		assert_almost_eq(absf(edge.position.x), (15.0 - GoalVisual.CARPET_EDGE_WIDTH_M) * 0.5, 0.001)
+		assert_almost_eq(absf(edge.position.x), (TrackMath.TRACK_WIDTH_M - GoalVisual.CARPET_EDGE_WIDTH_M) * 0.5, 0.001)
 	# 周回が残っているあいだは、市松の線と同じように、出さない。
 	visual.set_carpet_shown(true)
 	visual.set_laps_to_go(1)
@@ -226,7 +227,7 @@ func test_balloons_and_crown_decorate_the_gate_and_stay_on_every_lap() -> void:
 	track.curve.add_point(Vector3(0, 0, -100))
 	add_child_autofree(track)
 	var visual := GoalVisual.new()
-	visual.place(track, 10.0, 15.0)
+	visual.place(track, 10.0)
 	var gate := track.get_node(GoalVisual.ROOT_NAME) as Node3D
 	var balloons := gate.get_node("Balloons") as MultiMeshInstance3D
 	var spots := GoalVisual.balloon_positions(visual.span_m())

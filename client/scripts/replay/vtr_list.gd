@@ -11,7 +11,7 @@ const RaceSession := preload("res://scripts/race_session.gd")
 const RaceScenePreload := preload("res://scripts/race_scene_preload.gd")
 const ReplayTape := preload("res://scripts/replay/replay_tape.gd")
 const ReplayConfig := preload("res://scripts/replay/replay_config.gd")
-## 1行の高さと、列の幅（日時・自分の子・順位・1着のタイム）。
+## 1行の高さと、列の幅（日時・自分のぷるりん・順位・1着のタイム）。
 const ROW_HEIGHT := 60.0
 const ROW_GAP := 8
 const DATE_WIDTH := 130.0
@@ -117,7 +117,7 @@ func _ready() -> void:
 	focus.grab_focus()
 
 
-## 1行：日時・レースの種類の札・レースの名前・自分の子・順位・1着のタイム。見られないVTRは、暗くして理由を出す。
+## 1行：日時・レースの種類の札・レースの名前・自分のぷるりん・順位・1着のタイム。見られないVTRは、暗くして理由を出す。
 func _row_button(row: Dictionary) -> Button:
 	var summary: Dictionary = row["summary"]
 	var playable := bool(row["playable"])
