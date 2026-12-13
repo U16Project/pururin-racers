@@ -1,0 +1,41 @@
+{
+  "move_m_per_s": 12.0,
+  "fast_multiplier": 4.0,
+  "pad_turn_rad_per_s": 1.8,
+  "mouse_rad_per_pixel": 0.004,
+  "stick_deadzone": 0.18,
+  "pitch_limit_deg": 89.0,
+  "initial_camera_offset_m": [
+    0.0,
+    4.0,
+    12.0
+  ],
+  "initial_pitch_deg": -12.0,
+  "camera_far_m": 4000.0,
+  "fov_deg": 55.0,
+  "fov_min_deg": 10.0,
+  "fov_max_deg": 120.0,
+  "spawn_forward_m": 8.0,
+  "position_step_m": 0.1,
+  "rotation_step_deg": 1.0,
+  "time_step_s": 0.01,
+  "initial_time_s": 0.0,
+  "initial_playing": false,
+  "capture_height_px": 2160,
+  "capture_aspect": [
+    16,
+    9
+  ],
+  "jpeg_quality": 0.95,
+  "save_folder": "user://photo_mode",
+  "markers": {
+    "goal_shown": true,
+    "start_shown": true,
+    "laps_to_go": 0,
+    "carpet_shown": true
+  },
+  "menu_preview": {
+    "screen": "",
+    "dimmed": true
+  }
+}

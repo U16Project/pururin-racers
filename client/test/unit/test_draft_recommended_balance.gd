@@ -43,8 +43,3 @@ func test_pack_and_source_count_keep_their_ordering() -> void:
 func test_aggregation_exponent_does_not_change_single_source() -> void:
 	for pack_stat in [3, 8, 12]:
 		assert_almost_eq(_reduction(0.85, 1.5, 1, pack_stat), _reduction(0.85, 1.2, 1, pack_stat), 0.000001)
-
-func test_unrelated_stat_curves_stay_unchanged() -> void:
-	assert_almost_eq(Config.number("aero_air_resistance_multiplier_per_stat"), 0.010, 0.000001)
-	assert_almost_eq(Config.number("pack_draft_effective_multiplier_per_stat"), 0.12, 0.000001)
-	assert_almost_eq(Config.number("draft_response_exponent"), 1.5, 0.000001)

@@ -424,9 +424,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		go_to_title()
 	elif RaceControllerInput.is_menu_pressed(event):
 		if RaceSession.race_start_problem().is_empty():
-			UIAudio.play_confirmation()
 			get_viewport().set_input_as_handled()
-			request_race()
+			if not RaceControllerInput.press_shortcut(_race_button):
+				UIAudio.play_confirmation()
+				request_race()
 		else:
 			UIAudio.play_error()
 			get_viewport().set_input_as_handled()

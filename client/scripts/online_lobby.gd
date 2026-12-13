@@ -3174,7 +3174,7 @@ func _unhandled_input(event: InputEvent) -> void:
 	var viewport := get_viewport()
 	if RaceControllerInput.is_menu_pressed(event):
 		viewport.set_input_as_handled()
-		RaceControllerInput.activate_control(start_button())
+		RaceControllerInput.press_shortcut(start_button())
 	elif event.is_action_pressed("ui_cancel") or RaceControllerInput.is_cancel_pressed(event):
 		UIAudio.play_back()
 		viewport.set_input_as_handled()

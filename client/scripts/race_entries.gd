@@ -589,7 +589,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if InputHelper.is_menu_pressed(event):
 		viewport.set_input_as_handled()
-		start()
+		if not InputHelper.press_shortcut(_start):
+			start()
 	elif event.is_action_pressed("ui_cancel") or InputHelper.is_cancel_pressed(event):
 		viewport.set_input_as_handled()
 		back()

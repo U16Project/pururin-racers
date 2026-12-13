@@ -1,0 +1,472 @@
+{
+  "measurement": {
+    "viewport_px": [
+      1280,
+      720
+    ],
+    "settle_frames": 30,
+    "method": "headless: get_global_rect() / viewport size; initial screen, no dialogs; VTR rows filled in memory; overflowing panels retained and clipped by preview",
+    "date": "2026-12-10"
+  },
+  "screens": [
+    {
+      "id": "mode_select",
+      "label": "ゲームモード選択",
+      "background": "race_select",
+      "scene": "res://scenes/mode_select.tscn",
+      "panels": [
+        {
+          "label": "TopBar",
+          "rect": [
+            0.0,
+            0.0,
+            1.0,
+            0.088888889
+          ]
+        },
+        {
+          "label": "StoryButton",
+          "rect": [
+            0.021875,
+            0.122222222,
+            0.30859375,
+            0.344444444
+          ]
+        },
+        {
+          "label": "TutorialButton",
+          "rect": [
+            0.34609375,
+            0.122222222,
+            0.30859375,
+            0.344444444
+          ]
+        },
+        {
+          "label": "OfflineFreeRaceButton",
+          "rect": [
+            0.6703125,
+            0.122222222,
+            0.3078125,
+            0.344444444
+          ]
+        },
+        {
+          "label": "OnlineFreeRaceButton",
+          "rect": [
+            0.021875,
+            0.494444444,
+            0.30859375,
+            0.344444444
+          ]
+        },
+        {
+          "label": "FriendRaceButton",
+          "rect": [
+            0.34609375,
+            0.494444444,
+            0.30859375,
+            0.344444444
+          ]
+        },
+        {
+          "label": "PururinMakerButton",
+          "rect": [
+            0.6703125,
+            0.494444444,
+            0.3078125,
+            0.344444444
+          ]
+        },
+        {
+          "label": "VTRWatchButton",
+          "rect": [
+            0.021875,
+            0.866666667,
+            0.30859375,
+            0.344444444
+          ]
+        },
+        {
+          "label": "BottomShade",
+          "rect": [
+            0.0,
+            0.944444444,
+            1.0,
+            0.055555556
+          ]
+        }
+      ]
+    },
+    {
+      "id": "race_select",
+      "label": "レース選択",
+      "background": "race_select",
+      "scene": "res://scenes/race_select.tscn",
+      "panels": [
+        {
+          "label": "TopBar",
+          "rect": [
+            0.0,
+            0.0,
+            1.0,
+            0.088888889
+          ]
+        },
+        {
+          "label": "Panel",
+          "rect": [
+            0.1484375,
+            0.1,
+            0.703125,
+            0.888888889
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pururin_maker",
+      "label": "ぷるりんメーカー",
+      "background": "race_select",
+      "scene": "res://scenes/pururin_maker.tscn",
+      "panels": [
+        {
+          "label": "TopBar",
+          "rect": [
+            0.0,
+            0.0,
+            1.0,
+            0.088888889
+          ]
+        },
+        {
+          "label": "Tabs",
+          "rect": [
+            0.021875,
+            0.183333333,
+            0.1171875,
+            0.747222222
+          ]
+        },
+        {
+          "label": "PreviewPanel",
+          "rect": [
+            0.15,
+            0.183333333,
+            0.3953125,
+            0.747222222
+          ]
+        },
+        {
+          "label": "PagePanel",
+          "rect": [
+            0.55625,
+            0.183333333,
+            0.421875,
+            0.747222222
+          ]
+        },
+        {
+          "label": "GuideBar",
+          "rect": [
+            0.0,
+            0.944444444,
+            1.0,
+            0.055555556
+          ]
+        }
+      ]
+    },
+    {
+      "id": "pururin_manager",
+      "label": "ぷるりん管理",
+      "background": "race_select",
+      "scene": "res://scenes/pururin_manager.tscn",
+      "panels": [
+        {
+          "label": "TopBar",
+          "rect": [
+            0.0,
+            0.0,
+            1.0,
+            0.088888889
+          ]
+        },
+        {
+          "label": "ListPanel",
+          "rect": [
+            0.021875,
+            0.102777778,
+            0.496875,
+            0.827777778
+          ]
+        },
+        {
+          "label": "DetailPanel",
+          "rect": [
+            0.5296875,
+            0.102777778,
+            0.4484375,
+            0.827777778
+          ]
+        },
+        {
+          "label": "GuideBar",
+          "rect": [
+            0.0,
+            0.944444444,
+            1.0,
+            0.055555556
+          ]
+        }
+      ]
+    },
+    {
+      "id": "replay/vtr_list",
+      "label": "VTR一覧（行がある状態）",
+      "background": "race_select",
+      "scene": "res://scenes/vtr_list.tscn",
+      "panels": [
+        {
+          "label": "TopBar",
+          "rect": [
+            0.0,
+            0.0,
+            1.0,
+            0.088888889
+          ]
+        },
+        {
+          "label": "Rowmeasurement_0",
+          "rect": [
+            0.021875,
+            0.166666667,
+            0.95625,
+            0.083333333
+          ]
+        },
+        {
+          "label": "Rowmeasurement_1",
+          "rect": [
+            0.021875,
+            0.261111111,
+            0.95625,
+            0.083333333
+          ]
+        },
+        {
+          "label": "Rowmeasurement_2",
+          "rect": [
+            0.021875,
+            0.355555556,
+            0.95625,
+            0.083333333
+          ]
+        },
+        {
+          "label": "Rowmeasurement_3",
+          "rect": [
+            0.021875,
+            0.45,
+            0.95625,
+            0.083333333
+          ]
+        },
+        {
+          "label": "Rowmeasurement_4",
+          "rect": [
+            0.021875,
+            0.544444444,
+            0.95625,
+            0.083333333
+          ]
+        },
+        {
+          "label": "Rowmeasurement_5",
+          "rect": [
+            0.021875,
+            0.638888889,
+            0.95625,
+            0.083333333
+          ]
+        },
+        {
+          "label": "Rowmeasurement_6",
+          "rect": [
+            0.021875,
+            0.733333333,
+            0.95625,
+            0.083333333
+          ]
+        },
+        {
+          "label": "Rowmeasurement_7",
+          "rect": [
+            0.021875,
+            0.827777778,
+            0.95625,
+            0.083333333
+          ]
+        },
+        {
+          "label": "Rowmeasurement_8",
+          "rect": [
+            0.021875,
+            0.922222222,
+            0.95625,
+            0.083333333
+          ]
+        },
+        {
+          "label": "Rowmeasurement_9",
+          "rect": [
+            0.021875,
+            1.016666667,
+            0.95625,
+            0.083333333
+          ]
+        },
+        {
+          "label": "Rowmeasurement_10",
+          "rect": [
+            0.021875,
+            1.111111111,
+            0.95625,
+            0.083333333
+          ]
+        }
+      ]
+    },
+    {
+      "id": "race_entries",
+      "label": "出走表",
+      "background": "race_select",
+      "scene": "res://scenes/race_entries.tscn",
+      "panels": [
+        {
+          "label": "TopBar",
+          "rect": [
+            0.0,
+            0.0,
+            1.0,
+            0.088888889
+          ]
+        },
+        {
+          "label": "Panel",
+          "rect": [
+            0.0734375,
+            0.1,
+            0.853125,
+            1.073611111
+          ]
+        }
+      ]
+    },
+    {
+      "id": "options_screen",
+      "label": "オプション",
+      "background": "trainer",
+      "scene": "res://scenes/options.tscn",
+      "panels": [
+        {
+          "label": "TopBar",
+          "rect": [
+            0.0,
+            0.0,
+            1.0,
+            0.088888889
+          ]
+        },
+        {
+          "label": "MenuColumn",
+          "rect": [
+            0.13984375,
+            0.201388889,
+            0.35078125,
+            0.597222222
+          ]
+        },
+        {
+          "label": "Panel",
+          "rect": [
+            0.509375,
+            0.201388889,
+            0.35078125,
+            0.597222222
+          ]
+        },
+        {
+          "label": "GuideBar",
+          "rect": [
+            0.0,
+            0.944444444,
+            1.0,
+            0.055555556
+          ]
+        }
+      ]
+    },
+    {
+      "id": "trainer_profile_screen",
+      "label": "トレーナー設定",
+      "background": "trainer",
+      "scene": "res://scenes/trainer_profile.tscn",
+      "panels": [
+        {
+          "label": "TopBar",
+          "rect": [
+            0.0,
+            0.0,
+            1.0,
+            0.088888889
+          ]
+        },
+        {
+          "label": "TrainerPanel",
+          "rect": [
+            0.021875,
+            0.116666667,
+            0.4703125,
+            0.8
+          ]
+        },
+        {
+          "label": "IconPanel",
+          "rect": [
+            0.5078125,
+            0.116666667,
+            0.4703125,
+            0.8
+          ]
+        },
+        {
+          "label": "GuideBar",
+          "rect": [
+            0.0,
+            0.944444444,
+            1.0,
+            0.055555556
+          ]
+        }
+      ]
+    },
+    {
+      "id": "online_lobby",
+      "label": "オンラインロビー（接続前）",
+      "background": "trainer",
+      "scene": "res://scenes/online_lobby.tscn",
+      "panels": [
+        {
+          "label": "Panel",
+          "rect": [
+            0.09375,
+            0.011111111,
+            0.8125,
+            0.977777778
+          ]
+        }
+      ]
+    }
+  ]
+}

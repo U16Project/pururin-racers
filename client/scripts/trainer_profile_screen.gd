@@ -293,7 +293,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if RaceControllerInput.is_menu_pressed(event):
 		viewport.set_input_as_handled()
-		register()
+		if not RaceControllerInput.press_shortcut(_game_start_button):
+			register()
 	elif RaceControllerInput.is_accept_pressed(event) and RaceControllerInput.activate_focused_control(viewport):
 		viewport.set_input_as_handled()
 	elif RaceControllerInput.is_accept_pressed(event) and _start_editing(viewport.gui_get_focus_owner()):

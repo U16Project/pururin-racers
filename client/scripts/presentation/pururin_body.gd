@@ -221,6 +221,16 @@ func _process(delta: float) -> void:
 	advance_motion(delta)
 
 
+## 指定した秒の形を直接表示する。自動再生の有無は呼び出し側が set_process で管理する。
+## レースの通常の advance_motion 経路には影響しない。
+func seek_motion(seconds: float) -> void:
+	_motion_time = maxf(seconds, 0.0)
+	_body_time = _motion_time * _body_speed
+	_blend_seconds = MOTION_BLEND_SECONDS
+	_one_shot = ""
+	advance_motion(0.0)
+
+
 ## 体全体と、体の一部の部品を、今のアクションの動かし方で動かす。
 func advance_motion(delta: float) -> void:
 	_motion_time += delta * _motion_rate

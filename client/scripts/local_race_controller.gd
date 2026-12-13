@@ -412,15 +412,16 @@ func _ready() -> void:
 	if _player != null:
 		_player.call("set_drive_level", LocalRaceMath.Config.number("player_start_drive_level"))
 	_guide_label.text = "\n".join(PackedStringArray([
-		"←→／左スティック　ライン",
+		"←→／十字キー左右　ライン",
 		"↑↓／十字キー　ノッチ",
 		"Xキー・Space／A　ブレーキ",
 		"Cキー／B　ダッシュ",
 		"Zキー／X　ブースト",
 		"Sキー／Y　視点切替（通常・遠め・上方）",
-		"右スティック　見回す（離すと戻る）",
-		"Shift＋WASD・QE　カメラの微調整",
-		"右スティック押込／R　リセット",
+		"右スティック／右ドラッグ　向き（離しても残る）",
+		"左スティック／Shift＋WASD　距離・回転",
+		"L3／F　距離・回転を戻す、R3／R　向きを戻す",
+		"L2・R2／Q・E　スライド（同時押しで戻す）",
 		"Esc／Start　メニュー",
 		"F3　詳細表示の切替",
 	]))
@@ -594,7 +595,7 @@ func _unhandled_input(event: InputEvent) -> void:
 ## カメラの操作は、スタート前の見せ方（ゲートインなど）が終わってから（カウントダウンの間から）。オフラインもオンラインも。
 ## 自分のゴール後も、着順の結果が出たあとも選べる。
 func _camera_input_allowed() -> bool:
-	return not _runners.is_empty() and not _paused and not _is_showing_pre_race() and not _is_in_paddock_overlay() and not is_instance_valid(_control_guide)
+	return not _runners.is_empty() and not _paused and not _is_showing_pre_race() and not _is_in_paddock_overlay() and not is_instance_valid(_control_guide) and not (_replay and _replay_panel != null and _replay_panel.call("is_menu_open"))
 
 
 func _follow_rank_neighbor(step: int) -> void:
@@ -1632,7 +1633,7 @@ func _place_markers() -> void:
 		goal_path,
 		Color(0.95, 0.95, 0.95)
 	)
-	_goal_visual.place(_track, goal_path, 15.0)
+	_goal_visual.place(_track, goal_path)
 	_goal_visual.set_laps_to_go(GoalVisual.laps_to_go(_race_distance_m, LocalRaceMath.lap_length_m(), 0.0))
 	_goal_visual.set_carpet_shown(_race_distance_m < LocalRaceMath.Config.number("goal_carpet_show_remaining_m"))
 	_place_route_marker(_start_marker, 0.0, Color(0.2, 0.85, 0.45))
@@ -2654,6 +2655,7 @@ func _back_to_replay_paddock() -> void:
 		_pre_race_show.call("finish_now")
 	_replay_playing = false
 	_replay_hold_dir = 0
+	_camera.call("reset_replay_camera")
 	RaceAudio.stop_race_oneshots()
 	RaceAudio.stop_heartbeat()
 	_seek_replay(0.0)
@@ -2667,6 +2669,7 @@ func _start_replay() -> void:
 	_replay_tape = ReplayTape.new()
 	_replay_tape.data = RaceSession.replay_data
 	_camera.set_process(false)
+	_camera.call("enable_replay")
 	_result_retry_button.visible = false
 	_replay_button.visible = false
 	_result_return_button.focus_mode = Control.FOCUS_NONE
@@ -2741,6 +2744,9 @@ func _replay_input(event: InputEvent) -> void:
 			# ゲートインの間は、レースのときと同じく Y で出走表を出し入れ（X のトレーナー・ぷるりんの切替は、出走表が受ける）。
 			get_viewport().set_input_as_handled()
 			_toggle_gate_in_list()
+		return
+	if _camera.call("replay_input", event):
+		get_viewport().set_input_as_handled()
 		return
 	if RaceControllerInput.is_accept_pressed(event):
 		get_viewport().set_input_as_handled()
@@ -2854,7 +2860,9 @@ func _process_replay(delta: float) -> void:
 	if scanning:
 		state = "forward" if direction > 0 else "backward"
 	var shown_speed := ReplayConfig.number("scan_speed") if scanning else _replay_speed()
-	_replay_panel.call("show_state", state, shown_speed, _replay_clock, _replay_tape.duration(), LocalRaceCamera.VIEW_NAMES[_camera.get("view")])
+	var free_camera: bool = _camera.get("replay_free")
+	_replay_panel.call("show_camera_guide", free_camera)
+	_replay_panel.call("show_state", state, shown_speed, _replay_clock, _replay_tape.duration(), "自由カメラ" if free_camera else LocalRaceCamera.VIEW_NAMES[_camera.get("view")])
 	_update_hud()
 
 

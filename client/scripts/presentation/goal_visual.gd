@@ -2,9 +2,10 @@ extends RefCounted
 ## ゴールの門。コースをまたぐ木の門に、白黒の市松の幕と「GOAL」の札を掛け、地面に市松の線を引く。
 ## ゴールの前に門をくぐるレース（1周より長い距離）では、最後の周に入るまで、青い幕と「あと◯周」の札にして、
 ## 地面の市松の線は出さない。
-## 配置先Path・距離・コース幅を受け取る。置き直すときは作り直すので、門は1つだけ。
+## 配置先Path・距離を受け取る。コース幅は TrackMath と共有する。置き直すときは作り直すので、門は1つだけ。
 ## 生成ノードの寿命は配置先Pathが所有する。
 
+const TrackMath := preload("res://scripts/track_math.gd")
 const Parts := preload("res://scripts/presentation/venue_parts.gd")
 
 const ROOT_NAME := "GoalGate"
@@ -78,13 +79,13 @@ var _carpet_nodes: Array[Node3D] = []
 var _carpet_shown := false
 
 
-func place(track: Path3D, path_distance: float, width_m: float) -> void:
-	assert(track != null and width_m > 0.0)
+func place(track: Path3D, path_distance: float) -> void:
+	assert(track != null)
 	assert(_track == null or _track == track, "GoalVisualは配置先Pathごとに作成してください")
 	if track.curve == null:
 		return
 	_track = track
-	_width = width_m
+	_width = TrackMath.TRACK_WIDTH_M
 	if _root != null:
 		_root.free()
 	_root = Node3D.new()

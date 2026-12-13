@@ -25,14 +25,6 @@ func test_view_settings_match_the_intended_shapes() -> void:
 			assert_gt(float(settings[LocalRaceCamera.View.OVERHEAD]["height"]), float(settings[view]["height"]))
 
 
-func test_look_yaw_follows_the_stick_direction_all_the_way_around() -> void:
-	# スティックの上（Yがマイナス）が前。右が右。
-	assert_almost_eq(LocalRaceCamera.look_yaw_from_stick(Vector2(0.0, -1.0)), 0.0, 0.0001)
-	assert_almost_eq(LocalRaceCamera.look_yaw_from_stick(Vector2(1.0, 0.0)), PI * 0.5, 0.0001)
-	assert_almost_eq(LocalRaceCamera.look_yaw_from_stick(Vector2(-1.0, 0.0)), -PI * 0.5, 0.0001)
-	assert_almost_eq(absf(LocalRaceCamera.look_yaw_from_stick(Vector2(0.0, 1.0))), PI, 0.0001)
-	assert_almost_eq(LocalRaceCamera.look_yaw_from_stick(Vector2(0.7, -0.7)), PI * 0.25, 0.0001)
-
 
 func test_camera_follows_the_target_and_never_hides_the_body() -> void:
 	var target := Node3D.new()
@@ -122,49 +114,6 @@ func _look_key(key: Key, pressed: bool) -> void:
 	Input.flush_buffered_events()
 
 
-func test_keyboard_look_directions_and_release() -> void:
-	var target := Node3D.new()
-	add_child_autofree(target)
-	var camera := Camera3D.new()
-	camera.set_script(LocalRaceCamera)
-	camera.set("input_allowed", func() -> bool: return true)
-	add_child_autofree(camera)
-	camera.call("set_follow_target", target)
-	var input_script = load("res://scripts/input/race_controller_input.gd")
-	for keys: Array in [[KEY_A], [KEY_D], [KEY_W], [KEY_A, KEY_W], [KEY_D, KEY_W]]:
-		for key: Key in keys:
-			_look_key(key, true)
-		var expected := Vector2(float(KEY_D in keys) - float(KEY_A in keys), float(KEY_W in keys)).normalized()
-		assert_eq(input_script.look_vector(), expected)
-		camera.call("_apply")
-		var direction := Basis(Vector3.UP, -LocalRaceCamera.look_yaw_from_stick(expected)) * Vector3.FORWARD
-		direction = Basis(direction.cross(Vector3.UP).normalized(), -deg_to_rad(LocalRaceCamera.LOOK_AROUND_PITCH_DEG)) * direction
-		assert_true(camera.global_position.is_equal_approx(Vector3.UP * LocalRaceCamera.LOOK_AROUND_HEIGHT_M))
-		assert_true((-camera.global_basis.z).is_equal_approx(direction))
-		for key: Key in keys:
-			_look_key(key, false)
-	assert_eq(input_script.look_vector(), Vector2.ZERO)
-	camera.call("_apply")
-	var settings: Dictionary = LocalRaceCamera.VIEW_SETTINGS[LocalRaceCamera.View.DEFAULT]
-	assert_true(camera.global_position.is_equal_approx(Vector3(0.0, float(settings["height"]), float(settings["back"]))))
-
-
-func test_shift_suppresses_keyboard_look_and_keeps_adjustment() -> void:
-	var camera := Camera3D.new()
-	camera.set_script(LocalRaceCamera)
-	camera.set("input_allowed", func() -> bool: return true)
-	add_child_autofree(camera)
-	var input_script = load("res://scripts/input/race_controller_input.gd")
-	_look_key(KEY_SHIFT, true)
-	_look_key(KEY_W, true)
-	_look_key(KEY_A, true)
-	assert_eq(input_script.look_vector(), Vector2.ZERO)
-	camera.call("_process_keyboard_adjustment", 0.1)
-	assert_almost_eq(float(camera.get("_back_offset")), -camera.get("chase_adjust_speed") * 0.1, 0.0001)
-	assert_almost_eq(float(camera.get("_lateral_offset")), -camera.get("chase_adjust_speed") * 0.1, 0.0001)
-	_look_key(KEY_A, false)
-	_look_key(KEY_W, false)
-	_look_key(KEY_SHIFT, false)
 
 
 func _camera_for(target: Node3D) -> Camera3D:
@@ -226,7 +175,7 @@ func test_follow_neighbors_wrap_and_use_the_current_order() -> void:
 			assert_eq(LocalRaceCamera.adjacent_target(order, order[index], step), order[posmod(index + step, order.size())])
 	var camera := _camera_for(b)
 	order = [c, a, b]
-	assert_eq(camera.get("_target"), b, "順位が変わっても、選んだ子を追う")
+	assert_eq(camera.get("_target"), b, "順位が変わっても、選んだぷるりんを追う")
 	assert_eq(LocalRaceCamera.adjacent_target(order, b, -1), a)
 	assert_eq(LocalRaceCamera.adjacent_target(order, b, 1), c)
 	assert_eq(LocalRaceCamera.adjacent_target([b], b, 1), b)
@@ -249,23 +198,6 @@ func test_follow_switch_applies_the_new_goal_time_immediately() -> void:
 	assert_eq(camera.get("_goal_seconds"), 0.0)
 	assert_true(camera.position.is_equal_approx(a.position + Vector3(0.0, float(settings["height"]), float(settings["back"]))))
 
-
-func test_turn_orbits_the_target_and_both_triggers_reset() -> void:
-	var target := _finishing_target()
-	var camera := _camera_for(target)
-	var delta := 0.5
-	for turn: Vector2 in [Vector2(1.0, 0.0), Vector2(0.0, 0.6)]:
-		camera.call("reset_view")
-		camera.call("apply_turn", turn, delta)
-		camera.call("_apply")
-		var settings: Dictionary = LocalRaceCamera.VIEW_SETTINGS[LocalRaceCamera.View.DEFAULT]
-		var angle := (turn.y - turn.x) * float(camera.get("chase_turn_speed")) * delta
-		var expected := -(Basis(Vector3.UP, angle) * Vector3.FORWARD) * float(settings["back"]) + Vector3.UP * float(settings["height"])
-		assert_true(camera.position.is_equal_approx(expected))
-	camera.call("apply_turn", Vector2.ONE, delta)
-	camera.call("_apply")
-	var plain: Dictionary = LocalRaceCamera.VIEW_SETTINGS[LocalRaceCamera.View.DEFAULT]
-	assert_true(camera.position.is_equal_approx(Vector3(0.0, float(plain["height"]), float(plain["back"]))))
 
 
 func test_keyboard_and_shoulders_share_follow_selection_and_turn_controls() -> void:
@@ -305,21 +237,6 @@ func test_disabled_input_blocks_view_switches_adjustment_and_pending_follow() ->
 	assert_eq(camera.get("_yaw_offset"), 0.0)
 	assert_eq(camera.get("_pending_follow_step"), 0)
 
-
-func test_reset_returns_default_even_after_the_goal_orbit() -> void:
-	var target := _finishing_target()
-	var camera := _camera_for(target)
-	target.set("finished", true)
-	camera.call("advance_goal_view", LocalRaceCamera.GOAL_VIEW_DELAY_S + LocalRaceCamera.GOAL_SWING_SECONDS)
-	camera.call("_set_view", LocalRaceCamera.View.OVERHEAD)
-	camera.call("apply_turn", Vector2(1.0, 0.0), 0.5)
-	var event := InputEventJoypadButton.new()
-	event.pressed = true
-	event.button_index = JOY_BUTTON_RIGHT_STICK
-	camera.call("_unhandled_input", event)
-	var settings: Dictionary = LocalRaceCamera.VIEW_SETTINGS[LocalRaceCamera.View.DEFAULT]
-	assert_eq(camera.get("view"), LocalRaceCamera.View.DEFAULT)
-	assert_true(camera.position.is_equal_approx(target.position + Vector3(0.0, float(settings["height"]), float(settings["back"])) ))
 
 
 func test_race_state_allows_camera_input_from_start_through_results() -> void:

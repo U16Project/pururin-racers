@@ -19,6 +19,8 @@ const PururinStatsConfig := preload("res://scripts/config/pururin_stats_config.g
 const PururinRosterConfig := preload("res://scripts/config/pururin_roster_config.gd")
 const PururinStatsMath := preload("res://scripts/pururin_stats_math.gd")
 const MyPururins := preload("res://scripts/config/my_pururins.gd")
+const PartsSettings := preload("res://scripts/online/online_parts_settings.gd")
+const RaceControllerInput := preload("res://scripts/input/race_controller_input.gd")
 const EMPTY_MY_PURURINS_FOLDER := "user://test_my_pururins_empty"
 
 ## ヘッドレスではOSの窓モードが変わらないため、入力が要求した切替を記録する。
@@ -288,25 +290,82 @@ func test_quality_choice_is_shared_with_online_and_survives_reopening() -> void:
 	RaceSession.set_course_only(before)
 
 
-func test_quality_row_changes_on_right_and_returns_to_left_column_mode() -> void:
+func test_option_row_changes_only_while_chosen_with_a_and_b_restores() -> void:
 	var before := RaceSession.is_course_only()
 	var screen := TitleInputProbe.new()
 	add_child(screen)
 	var row: Control = screen.find_child("QualityButton", true, false)
+	var arrow: Control = screen.find_child("NextQualityButton", true, false)
+	var accept_label: Label = screen.find_child("AcceptLabel", true, false)
+	var back: Button = screen.find_child("BackButton", true, false)
+	# ふだんは ← で左の列へ移るだけで、値は変わらない。矢印は見えず、案内は「A 選ぶ」。
 	row.grab_focus()
+	assert_eq(accept_label.text, "選ぶ")
+	assert_eq(arrow.modulate.a, 0.0)
 	get_viewport().push_input(_action("ui_right"))
-	assert_eq(RaceSession.is_course_only(), not before)
-	get_viewport().push_input(_action("ui_right"))
-	assert_eq(RaceSession.is_course_only(), not before)
-	var release := _action("ui_right")
-	release.pressed = false
-	get_viewport().push_input(release)
+	assert_eq(RaceSession.is_course_only(), before)
+	get_viewport().push_input(_action("ui_left"))
+	assert_eq(RaceSession.is_course_only(), before)
+	assert_eq(get_viewport().gui_get_focus_owner(), screen.find_child("NextButton", true, false))
+	assert_eq(accept_label.text, "決定")
+	# A で選ぶ。矢印が出て、案内は「←→ 変える・A 決定・B キャンセル」。←→ で値が変わり、↑↓ では動かない。
+	row.grab_focus()
+	get_viewport().push_input(_pad_button(JOY_BUTTON_A))
+	assert_true(screen.is_editing())
+	assert_eq(arrow.modulate.a, 1.0)
+	assert_true((screen.find_child("ChangeHint", true, false) as Control).visible)
+	assert_false((screen.find_child("StartItem", true, false) as Control).visible)
+	assert_eq(back.text, "キャンセル")
 	get_viewport().push_input(_action("ui_left"))
 	assert_eq(RaceSession.is_course_only(), not before)
+	get_viewport().push_input(_action("ui_left"))
+	assert_eq(RaceSession.is_course_only(), not before, "押しっぱなしは1回だけ")
+	get_viewport().push_input(_action("ui_down"))
+	assert_eq(get_viewport().gui_get_focus_owner(), row)
+	# START では次へ進まない。
+	var next := screen.find_child("NextButton", true, false) as Button
+	next.pressed.disconnect(screen.go_to_mode_select)
+	watch_signals(next)
+	get_viewport().push_input(_pad_button(JOY_BUTTON_START))
+	assert_signal_not_emitted(next, "pressed")
+	# B で選ぶ前の値に戻り、ふだんへ戻る。
+	get_viewport().push_input(_pad_button(JOY_BUTTON_B))
+	assert_false(screen.is_editing())
+	assert_eq(RaceSession.is_course_only(), before)
+	assert_eq(arrow.modulate.a, 0.0)
+	assert_eq(back.text, "戻る")
+	assert_eq(get_viewport().gui_get_focus_owner(), row)
+	# A で選んで変え、A で決めると、その値のまま。
+	get_viewport().push_input(_pad_button(JOY_BUTTON_A))
+	get_viewport().push_input(_action("ui_right"))
+	get_viewport().push_input(_pad_button(JOY_BUTTON_A))
+	assert_false(screen.is_editing())
+	assert_eq(RaceSession.is_course_only(), not before)
 	assert_true(screen.requested_steps.is_empty(), "画質操作で窓サイズは変わらない")
-	assert_eq(get_viewport().gui_get_focus_owner(), screen.find_child("NextButton", true, false))
 	screen.free()
 	RaceSession.set_course_only(before)
+
+
+func test_parts_row_b_restores_and_mouse_click_chooses() -> void:
+	var before: bool = PartsSettings.hidden()
+	var screen := TitleInputProbe.new()
+	add_child(screen)
+	var row: Control = screen.find_child("HideRemoteParts", true, false)
+	row.grab_focus()
+	get_viewport().push_input(_pad_button(JOY_BUTTON_A))
+	get_viewport().push_input(_action("ui_right"))
+	assert_eq(PartsSettings.hidden(), not before)
+	get_viewport().push_input(_pad_button(JOY_BUTTON_B))
+	assert_eq(PartsSettings.hidden(), before)
+	# マウスでは、行を押すと選ぶ状態に入り、矢印で変えられる。下の帯の「キャンセル」で元に戻る。
+	screen.begin_edit(row)
+	(screen.find_child("PreviousPartsButton", true, false) as Button).pressed.emit()
+	assert_eq(PartsSettings.hidden(), not before)
+	(screen.find_child("BackButton", true, false) as Button).pressed.emit()
+	assert_false(screen.is_editing())
+	assert_eq(PartsSettings.hidden(), before)
+	screen.free()
+	PartsSettings.set_hidden(before)
 
 
 func test_title_screen_modes_cycle_both_directions() -> void:
@@ -380,11 +439,12 @@ func test_title_screen_mode_selector_shows_current_mode_and_is_reachable() -> vo
 	menu.free()
 
 
-func test_screen_mode_row_cycles_on_right_and_moves_to_left_column() -> void:
+func test_screen_mode_row_cycles_both_ways_while_chosen() -> void:
 	var title := TitleInputProbe.new()
 	add_child(title)
 	var row := title.find_child("ScreenModeSelector", true, false) as Control
 	row.grab_focus()
+	get_viewport().push_input(_pad_button(JOY_BUTTON_A))
 	get_viewport().push_input(_action("ui_right"))
 	get_viewport().push_input(_action("ui_right"))
 	assert_eq(title.requested_steps, [1], "押しっぱなしは1回だけ")
@@ -392,13 +452,13 @@ func test_screen_mode_row_cycles_on_right_and_moves_to_left_column() -> void:
 	released.pressed = false
 	get_viewport().push_input(released)
 	assert_eq(title.requested_steps, [1], "離したときは切り替えない")
-	get_viewport().push_input(_action("ui_right"))
 	get_viewport().push_input(_action("ui_left"))
-	assert_eq(title.requested_steps, [1, 1])
+	assert_eq(title.requested_steps, [1, -1])
+	assert_eq(get_viewport().gui_get_focus_owner(), row)
+	get_viewport().push_input(_pad_button(JOY_BUTTON_A))
+	get_viewport().push_input(_action("ui_left"))
+	assert_eq(title.requested_steps, [1, -1], "決めたあとは ← で左の列へ")
 	assert_eq(get_viewport().gui_get_focus_owner(), title.find_child("QuitButton", true, false))
-	(title.find_child("ControlGuideButton", true, false) as Control).grab_focus()
-	get_viewport().push_input(_action("ui_left"))
-	assert_eq(title.requested_steps, [1, 1], "別の項目では切り替えない")
 	title.free()
 
 
@@ -407,6 +467,11 @@ func test_screen_mode_row_accepts_pad_right_and_keyboard_left() -> void:
 	add_child(title)
 	var row := title.find_child("ScreenModeSelector", true, false) as Control
 	row.grab_focus()
+	var accept := InputEventKey.new()
+	accept.physical_keycode = RaceControllerInput.face_key(JOY_BUTTON_A)
+	accept.pressed = true
+	get_viewport().push_input(accept)
+	assert_true(title.is_editing(), "キーボードは X が A")
 	var pad := _pad_button(JOY_BUTTON_DPAD_RIGHT)
 	pad.device = 15
 	pad.set_meta("pad_corrected", true)
@@ -419,8 +484,8 @@ func test_screen_mode_row_accepts_pad_right_and_keyboard_left() -> void:
 	get_viewport().push_input(key)
 	key.echo = true
 	get_viewport().push_input(key)
-	assert_eq(title.requested_steps, [1])
-	assert_eq(get_viewport().gui_get_focus_owner(), title.find_child("QuitButton", true, false))
+	assert_eq(title.requested_steps, [1, -1])
+	assert_eq(get_viewport().gui_get_focus_owner(), row)
 	title.free()
 
 
@@ -429,9 +494,10 @@ func test_screen_mode_row_stick_motion_changes_once_until_returned_to_center() -
 	add_child(title)
 	var row := title.find_child("ScreenModeSelector", true, false) as Control
 	row.grab_focus()
+	title.begin_edit(row)
 	for value in [0.8, 0.9, 1.0, 0.0, -0.8, -1.0, 0.0, 0.8]:
 		get_viewport().push_input(_trigger(JOY_AXIS_LEFT_X, value))
-	assert_eq(title.requested_steps, [1, 1])
+	assert_eq(title.requested_steps, [1, -1, 1])
 	assert_eq(get_viewport().gui_get_focus_owner(), row)
 	title.free()
 
