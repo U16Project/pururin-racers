@@ -75,6 +75,7 @@ func test_camera_speed_and_pitch_follow_supplied_settings() -> void:
 	var settings := Data.config().duplicate(true)
 	settings["move_m_per_s"] = 7.0
 	settings["fast_multiplier"] = 3.0
+	settings["faster_multiplier"] = 5.0
 	var input := CameraInput.new(settings)
 	var camera := Camera3D.new()
 	autofree(camera)
@@ -87,15 +88,18 @@ func test_camera_speed_and_pitch_follow_supplied_settings() -> void:
 	Input.parse_input_event(key)
 	Input.flush_buffered_events()
 	input.navigating = false
-	input.fast = true
 	var seconds := 0.25
 	input.step(camera, seconds, true)
 	var release := key.duplicate()
 	release.pressed = false
 	Input.parse_input_event(release)
 	Input.flush_buffered_events()
-	var expected := -camera.basis.z * float(settings["move_m_per_s"]) * float(settings["fast_multiplier"]) * seconds
+	var expected := -camera.basis.z * float(settings["move_m_per_s"]) * seconds
 	assert_true(camera.position.is_equal_approx(expected))
+	var base := float(settings["move_m_per_s"])
+	assert_almost_eq(input.speed(false, false), base, 0.00001)
+	assert_almost_eq(input.speed(true, false), base * float(settings["fast_multiplier"]), 0.00001)
+	assert_almost_eq(input.speed(true, true), base * float(settings["fast_multiplier"]) * float(settings["faster_multiplier"]), 0.00001)
 
 func test_scene_builds_reused_venue_and_multiple_editable_actors() -> void:
 	var old_quality := Session.is_course_only()
@@ -117,7 +121,7 @@ func test_scene_builds_reused_venue_and_multiple_editable_actors() -> void:
 		var before_yaw: float = body.rotation.y
 		scene._move_selected()
 		assert_almost_eq(body.rotation.y, before_yaw, 0.00001)
-		scene.markers = {"goal_shown": false, "start_shown": false, "laps_to_go": 3, "carpet_shown": false}
+		scene.markers = {"goal_shown": false, "start_shown": false, "paddock_shown": false, "signs_shown": false, "laps_to_go": 3, "carpet_shown": false}
 		scene._apply_markers()
 		scene.actions.select(scene.actions.item_count - 1)
 		scene.expressions.select(scene.expressions.item_count - 1)
@@ -139,12 +143,14 @@ func test_scene_builds_reused_venue_and_multiple_editable_actors() -> void:
 		scene._delete_actor()
 		scene._load_selected()
 		var restored: Dictionary = scene.layout_data()
-		for key: String in ["goal_shown", "start_shown", "carpet_shown"]:
+		for key: String in ["goal_shown", "start_shown", "paddock_shown", "signs_shown", "carpet_shown"]:
 			assert_eq(restored["markers"][key], saved["markers"][key])
 		assert_eq(int(restored["markers"]["laps_to_go"]), int(saved["markers"]["laps_to_go"]))
 		assert_eq(scene.goal_visual.laps_to_go_shown(), int(saved["markers"]["laps_to_go"]))
 		assert_eq(scene.goal_shown.button_pressed, saved["markers"]["goal_shown"])
 		assert_eq(scene.start_shown.button_pressed, saved["markers"]["start_shown"])
+		assert_eq(scene.paddock_shown.button_pressed, saved["markers"]["paddock_shown"])
+		assert_eq(scene.signs_shown.button_pressed, saved["markers"]["signs_shown"])
 		assert_eq(scene.carpet_shown.button_pressed, saved["markers"]["carpet_shown"])
 		assert_eq(int(scene.laps.value), int(saved["markers"]["laps_to_go"]))
 		for i in (saved["actors"] as Array).size():
@@ -221,9 +227,16 @@ func test_marker_defaults_upgrade_old_layout_and_reject_invalid_values() -> void
 	for invalid: Variant in [-1, 0.5, "2", INF]:
 		data["markers"] = {"laps_to_go": invalid}
 		assert_false(Data.valid_layout(data))
-	for key: String in ["goal_shown", "start_shown", "carpet_shown"]:
+	for key: String in ["goal_shown", "start_shown", "paddock_shown", "signs_shown", "carpet_shown"]:
 		data["markers"] = {key: 1}
 		assert_false(Data.valid_layout(data))
+	data.erase("markers")
+	for invalid: Variant in [-1, 1234.0, "1600", INF]:
+		data["distance_m"] = invalid
+		assert_false(Data.valid_layout(data), "コースにない距離は読まない")
+	for route: Dictionary in preload("res://scripts/course_builder.gd").load_layout()["routes"]:
+		data["distance_m"] = route["distance_m"]
+		assert_true(Data.valid_layout(data))
 
 func test_markers_reuse_race_positions_and_controls() -> void:
 	var course := preload("res://scripts/course_builder.gd")
@@ -243,12 +256,54 @@ func test_markers_reuse_race_positions_and_controls() -> void:
 	var start_pose := course.route_pose(scene.track.curve, route, 0, math.lap_length_m())
 	var expected_start := parts.frame_at(start_pose["position"] + start_pose["travel"] * gate.AHEAD_OF_LINE_M, start_pose["travel"])
 	assert_true(scene.track.get_node(gate.ROOT_NAME).transform.is_equal_approx(expected_start))
+	# パドックは、レース前の見せ方と同じ計算の置き場所に、1つだけ置く。
+	var paddock := preload("res://scripts/presentation/paddock_ring.gd")
+	var gate_center: Vector3 = scene.track.to_global(start_pose["position"])
+	gate_center.y = scene.ground_height(gate_center)
+	var place: Dictionary = paddock.frame(scene.track, route, scene.track.get_node(goal.ROOT_NAME).global_position, gate_center)
+	var rings: Array = scene.world.find_children(paddock.ROOT_NAME, "", true, false)
+	assert_eq(rings.size(), 1)
+	assert_gt((rings[0] as Node3D).get_child_count(), 0)
+	var dirt := (rings[0] as Node3D).get_child(0) as MeshInstance3D
+	var first: Vector3 = dirt.to_global((dirt.mesh as ArrayMesh).surface_get_arrays(0)[Mesh.ARRAY_VERTEX][0])
+	var expected_first: Vector3 = paddock.point(place, 0.0) - paddock.out_dir(place, 0.0) * paddock.PATH_WIDTH_M * 0.5 + Vector3.UP * 0.02
+	assert_true(first.is_equal_approx(expected_first))
+	# スタート・ゴールの光る線は、レースと同じ部品で、同じ所に置く。
+	var lines := preload("res://scripts/presentation/course_lines.gd")
+	var signs := preload("res://scripts/presentation/course_markers.gd")
+	var expected_start_line := MeshInstance3D.new()
+	var expected_goal_line := MeshInstance3D.new()
+	add_child_autofree(expected_start_line)
+	add_child_autofree(expected_goal_line)
+	lines.place_start(expected_start_line, scene.track, route)
+	lines.place_goal(expected_goal_line, scene.track, float(goal_pose["mainline_distance"]))
+	assert_true(scene.start_line.global_transform.is_equal_approx(expected_start_line.global_transform))
+	assert_true(scene.goal_line.global_transform.is_equal_approx(expected_goal_line.global_transform))
+	var sign_root: Node3D = scene.track.get_node(signs.ROOT_NAME)
+	assert_gt(sign_root.get_child_count(), 0)
 	assert_eq(scene.markers, Data.config()["markers"])
 	for shown: bool in [false, true]:
 		scene.goal_shown.button_pressed = shown
 		scene.start_shown.button_pressed = shown
+		scene.paddock_shown.button_pressed = shown
+		scene.signs_shown.button_pressed = shown
 		assert_eq(scene.track.get_node(goal.ROOT_NAME).visible, shown)
+		assert_eq(scene.goal_line.visible, shown)
 		assert_eq(scene.start_gate.is_out(), shown)
+		assert_eq(scene.start_line.visible, shown)
+		assert_eq((rings[0] as Node3D).visible, shown)
+		assert_eq(sign_root.visible, shown)
+	# 距離を切り替えると、ゲート・線・看板・パドックを、その距離のルートで作り直す。会場は1つだけ。
+	for index in scene.distances.size():
+		scene.distance_choice.select(index)
+		scene._select_distance(index)
+		var other := course.route_for_distance(course.load_layout(), scene.distances[index])
+		var other_start := course.route_pose(scene.track.curve, other, 0, math.lap_length_m())
+		var other_gate := parts.frame_at(other_start["position"] + other_start["travel"] * gate.AHEAD_OF_LINE_M, other_start["travel"])
+		assert_true(scene.track.get_node(gate.ROOT_NAME).transform.is_equal_approx(other_gate))
+		assert_eq(scene.track.find_children(preload("res://scripts/presentation/race_venue.gd").ROOT_NAME, "", false, false).size(), 1)
+		assert_eq(scene.world.find_children(paddock.ROOT_NAME, "", false, false).size(), 1)
+		assert_eq(scene.layout_data()["distance_m"], scene.distances[index])
 	scene.laps.value = 2
 	assert_eq(scene.goal_visual.laps_to_go_shown(), 2)
 	assert_true(scene.track.get_node("GoalGate/LapTextFront").visible)

@@ -17,7 +17,7 @@ signal gate_in_entered
 signal finished
 
 const MenuStyle := preload("res://scripts/menu/menu_style.gd")
-const CourseBuilder := preload("res://scripts/course_builder.gd")
+const PaddockRing := preload("res://scripts/presentation/paddock_ring.gd")
 const LocalRaceMath := preload("res://scripts/local_race_math.gd")
 const PururinLookConfig := preload("res://scripts/config/pururin_look_config.gd")
 const PururinBodyBuilder := preload("res://scripts/presentation/pururin_body_builder.gd")
@@ -39,10 +39,6 @@ const LINEUP_MIN_S := 2.0
 ## 出走のぷるりんは、枠番の順に1列で、同じ向きにゆっくり周回する（本物の競馬のパドックと同じ）。
 const PADDOCK_HALF_LENGTH_M := RaceVenue.PADDOCK_HALF_LENGTH_M
 const PADDOCK_HALF_WIDTH_M := RaceVenue.PADDOCK_HALF_WIDTH_M
-const PADDOCK_INSIDE_M := RaceVenue.PADDOCK_INSIDE_M
-## 歩く道（土）の幅と、柵までの余白。
-const PADDOCK_PATH_WIDTH_M := 3.0
-const PADDOCK_FENCE_GAP_M := 2.6
 ## 周回の速さ（m/秒。平均）。
 const PADDOCK_WALK_MPS := 1.6
 ## ゲートイン：パドックのあと、全員がまとめて、コースの上をゲートのほうへ歩いてきて、そのまま自分の枠に入る。
@@ -72,7 +68,6 @@ const PADDOCK_VIEWS := [
 const PADDOCK_TURN_SPEED := 1.2
 ## パドック・入場で進む体の、動きの速さ（レース中の「走る」に対する倍率。ゆっくり）。
 const PADDOCK_MOTION_RATE := 0.55
-const COLOR_PADDOCK_PATH := Color(0.62, 0.47, 0.32)
 ## 歩き方は、1体ごとに、ときどき変える（跳ねて進む・はって進む）。止まらない。1つの歩き方を続ける秒数と、その割合。
 ## どちらも、体の動きに合わせて進む（体が動かないまま、すべって進むことはしない）。
 ## 跳ねるときは跳ねている間だけ進む。はうときは、体が前に伸びるときに大きく、縮むときに少し進む。
@@ -140,6 +135,8 @@ var _overlay: Control
 var _title: Label
 var _steps: Array[Label] = []
 var _paddock_center := Vector3.ZERO
+## パドックの楕円の置き場所（PaddockRing.frame の値）。
+var _paddock_place := {}
 ## パドックを写す向き（輪の真ん中から、スタンドのほう）。
 var _paddock_view_dir := Vector3.FORWARD
 ## 自分の走者と、オンラインか。
@@ -184,27 +181,14 @@ func begin(track: Path3D, route: Dictionary, runners: Array, ui: CanvasLayer, ra
 	for runner: Node3D in _runners:
 		_gate_center += runner.global_position
 	_gate_center /= maxf(float(_runners.size()), 1.0)
-	var pose := CourseBuilder.route_pose(track.curve, route, 0.0, LocalRaceMath.lap_length_m())
-	if not pose.is_empty():
-		_forward = track.global_transform.basis * (pose["travel"] as Vector3)
-	_forward.y = 0.0
-	_forward = _forward.normalized()
-	_right = _forward.cross(Vector3.UP).normalized()
-	var venue := Vector3.ZERO
-	var points := track.curve.get_baked_points()
-	for point in points:
-		venue += track.to_global(point)
-	venue /= maxf(float(points.size()), 1.0)
-	_venue_center = venue
-	var outward := _gate_center - venue
-	outward.y = 0.0
-	_stands_side = _right if _right.dot(outward) > 0.0 else -_right
-	var inward := venue - goal_position
-	inward.y = 0.0
-	_paddock_center = goal_position + inward.normalized() * PADDOCK_INSIDE_M
-	_paddock_center.y = _gate_center.y
-	_paddock_view_dir = -inward.normalized()
-	_build_paddock_ring()
+	_paddock_place = PaddockRing.frame(track, route, goal_position, _gate_center)
+	_forward = _paddock_place["forward"]
+	_right = _paddock_place["right"]
+	_venue_center = _paddock_place["venue_center"]
+	_stands_side = _paddock_place["stands_side"]
+	_paddock_center = _paddock_place["center"]
+	_paddock_view_dir = _paddock_place["view_dir"]
+	PaddockRing.build(self, _paddock_place)
 	# ゲートは、パドックのあとに並ぶまで、空けておく（会場を写す間に、もうゲートにいるのは不自然なので）。
 	for runner: Node3D in _runners:
 		runner.visible = false
@@ -571,76 +555,9 @@ static func _ease(t: float) -> float:
 
 # ---------------------------------------------------------------- パドック・入場
 
-## 楕円の上の点（u は 0〜1 で1周。長い辺は、コースの進む向きにそろえる）。
+## 楕円の上の点（u は 0〜1 で1周）。
 func _oval_point(u: float) -> Vector3:
-	var angle := TAU * u
-	return _paddock_center + _forward * cos(angle) * PADDOCK_HALF_LENGTH_M + _stands_side * sin(angle) * PADDOCK_HALF_WIDTH_M
-
-
-## 楕円の1周の長さ（m。おおよそ）。
-func _oval_length() -> float:
-	return TAU * sqrt((PADDOCK_HALF_LENGTH_M * PADDOCK_HALF_LENGTH_M + PADDOCK_HALF_WIDTH_M * PADDOCK_HALF_WIDTH_M) * 0.5)
-
-
-## パドックの、土の道と白い柵を組み立てる（見せ方が終わったら、いっしょに消える）。
-## 楕円を区切った点ごとに外向きの向きを1つ決め、となりの区切りと同じ点を使う（カーブでも、道と柵が切れない）。
-func _build_paddock_ring() -> void:
-	var ring := Node3D.new()
-	ring.name = "PaddockRing"
-	add_child(ring)
-	var pieces := 48
-	var dirt_half := PADDOCK_PATH_WIDTH_M * 0.5
-	var fence_shift := dirt_half + PADDOCK_FENCE_GAP_M
-	var inner := PackedVector3Array()
-	var outer := PackedVector3Array()
-	var fence := PackedVector3Array()
-	for i in pieces:
-		var point := _oval_point(float(i) / pieces)
-		var out_dir := _oval_out_dir(float(i) / pieces)
-		inner.append(point - out_dir * dirt_half)
-		outer.append(point + out_dir * dirt_half)
-		fence.append(point + out_dir * fence_shift)
-	# 土の道：内と外の縁を結んだ、1枚のつながった輪（上の面）。
-	var vertices := PackedVector3Array()
-	var normals := PackedVector3Array()
-	for i in pieces:
-		var j := (i + 1) % pieces
-		for corner: Vector3 in [inner[i], outer[i], outer[j], inner[i], outer[j], inner[j]]:
-			vertices.append(corner + Vector3.UP * 0.02)
-			normals.append(Vector3.UP)
-	var arrays := []
-	arrays.resize(Mesh.ARRAY_MAX)
-	arrays[Mesh.ARRAY_VERTEX] = vertices
-	arrays[Mesh.ARRAY_NORMAL] = normals
-	var shape := ArrayMesh.new()
-	shape.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	var dirt := Parts.material(COLOR_PADDOCK_PATH)
-	dirt.cull_mode = BaseMaterial3D.CULL_DISABLED
-	Parts.mesh(ring, shape, dirt, Vector3.ZERO)
-	# 柵は外側だけ（内側の芝生は、カメラを置く所。柵が手前に写らないように）。横木を2本と、継ぎ目に柱。
-	var white := Parts.material(Parts.COLOR_WHITE)
-	for i in pieces:
-		var a := fence[i]
-		var b := fence[(i + 1) % pieces]
-		var along := b - a
-		var yaw := rad_to_deg(atan2(along.x, along.z))
-		# 横木の太さの分だけ長くして、継ぎ目の角を埋める。
-		var length := along.length() + 0.08
-		for height in [0.45, 0.85]:
-			Parts.box(ring, Vector3(0.06, 0.08, length), (a + b) * 0.5 + Vector3.UP * height, white, Vector3(0.0, yaw, 0.0))
-		Parts.box(ring, Vector3(0.1, 1.0, 0.1), a + Vector3.UP * 0.5, white)
-
-
-## 楕円の、その点での外向き（地面に平行、長さ1）。前後の点を結ぶ向きに直角で、真ん中から離れる側。
-func _oval_out_dir(u: float) -> Vector3:
-	var step := 0.001
-	var along := _oval_point(u + step) - _oval_point(u - step)
-	var out_dir := along.cross(Vector3.UP)
-	out_dir.y = 0.0
-	out_dir = out_dir.normalized()
-	if out_dir.dot(_oval_point(u) - _paddock_center) < 0.0:
-		out_dir = -out_dir
-	return out_dir
+	return PaddockRing.point(_paddock_place, u)
 
 
 ## 走者の体の写しを作って、パドックの楕円に、枠番の順に間をあけて並べる。
@@ -732,7 +649,7 @@ func _air(copy: Node3D) -> float:
 
 ## 写しを、楕円に沿って進ませる（跳ねている間だけ進む。進む向きを向く）。
 func _move_copies(delta: float) -> void:
-	var length := _oval_length()
+	var length := PaddockRing.length()
 	for index in _copies.size():
 		var copy := _copies[index]
 		var speed := PADDOCK_WALK_MPS

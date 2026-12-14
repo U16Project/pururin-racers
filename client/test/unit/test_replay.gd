@@ -585,7 +585,7 @@ func test_replay_free_camera_keeps_pose_moves_horizontally_and_clamps_height() -
 	_camera_axis(JOY_AXIS_LEFT_Y, -1.0)
 	camera.call("_process", dt)
 	_camera_axis(JOY_AXIS_LEFT_Y, 0.0)
-	var expected := before + Basis(Vector3.UP, yaw) * Vector3.FORWARD * CameraConfig.number("camera_move_mps") * dt
+	var expected := before + Basis(Vector3.UP, yaw) * Vector3.FORWARD * CameraConfig.number("camera_free_move_mps") * dt
 	assert_true(camera.position.is_equal_approx(expected))
 	assert_almost_eq(camera.position.y, before.y, 0.0001)
 	before = camera.position
@@ -621,14 +621,14 @@ func test_free_analog_slide_entry_resets_and_restores_follow_offsets() -> void:
 		_camera_axis(JOY_AXIS_LEFT_Y, -strength)
 		camera.call("_process", dt)
 		_camera_axis(JOY_AXIS_LEFT_Y, 0.0)
-		var expected := entry.origin + Basis(Vector3.UP, camera.rotation.y) * Vector3.FORWARD * strength * CameraConfig.number("camera_move_mps") * dt
+		var expected := entry.origin + Basis(Vector3.UP, camera.rotation.y) * Vector3.FORWARD * strength * CameraConfig.number("camera_free_move_mps") * dt
 		assert_true(camera.position.is_equal_approx(expected))
 	var before := camera.position
 	var basis := camera.basis
 	_hold_key(KEY_E, true)
 	camera.call("_process", dt)
 	_hold_key(KEY_E, false)
-	assert_true(camera.position.is_equal_approx(before + Basis(Vector3.UP, camera.rotation.y) * Vector3.RIGHT * CameraConfig.number("camera_move_mps") * dt))
+	assert_true(camera.position.is_equal_approx(before + Basis(Vector3.UP, camera.rotation.y) * Vector3.RIGHT * CameraConfig.number("camera_free_move_mps") * dt))
 	assert_true(camera.basis.is_equal_approx(basis))
 	var pose := camera.transform
 	_hold_key(KEY_Q, true)

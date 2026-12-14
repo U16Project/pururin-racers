@@ -1,5 +1,6 @@
 {
   "camera_move_mps": 8.0,
+  "camera_free_move_mps": 30.0,
   "camera_turn_radps": 1.2,
   "camera_mouse_rad_per_pixel": 0.004,
   "camera_pitch_limit_deg": 80.0,

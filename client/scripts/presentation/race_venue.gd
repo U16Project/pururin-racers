@@ -5,6 +5,7 @@ extends RefCounted
 
 const Parts := preload("res://scripts/presentation/venue_parts.gd")
 const TrackMath := preload("res://scripts/track_math.gd")
+const CourseBuilder := preload("res://scripts/course_builder.gd")
 
 const ROOT_NAME := "RaceVenue"
 const RANDOM_SEED := 20261009
@@ -75,6 +76,9 @@ var _open_strips: Array = []
 ## 立てた柵の柱の位置（足元。Path の中の座標）。
 var _fence_post_positions: Array[Vector3] = []
 
+
+## 助走の直線の土の道の、節の名前（ルートごとに番号を付ける）。
+const LAUNCH_STRAIGHT_NAME := "LaunchStraight"
 
 ## 助走の直線の一覧。1つぶん：join（本線につながる点）、travel（進む向き）、length（長さ）。
 static func launch_strips(curve: Curve3D, routes: Array, lap_length_m: float) -> Array:
@@ -153,6 +157,7 @@ func place(track: Path3D, ground_material: Material, layout: Dictionary, route: 
 	_root.add_child(_field)
 	_build_ground(ground_material)
 	_build_fences()
+	_build_launch_straights(layout)
 	if course_only:
 		return
 	_build_poles()
@@ -236,8 +241,8 @@ func _build_fences() -> void:
 					blocked = blocked or in_strip(point, strip, Parts.FENCE_SIDE_OFFSET_M + 0.05)
 			line.append(null if blocked else point)
 		_add_fence_line(line, posts, rails, true)
-	# 助走の直線の両脇の柵。本線の柵の外にある所だけ。
-	for strip: Dictionary in _open_strips:
+	# 助走の直線の両脇の柵。本線の柵の外にある所だけ。助走の直線は、どの距離でも置いておく（使わない距離では、外側の柵は閉じたまま）。
+	for strip: Dictionary in _launch_strips:
 		var travel: Vector3 = strip["travel"]
 		var outward := Vector3(-travel.z, 0.0, travel.x)
 		var steps := int(ceil(float(strip["length"]) / FENCE_POST_SPACING_M))
@@ -256,6 +261,32 @@ func _build_fences() -> void:
 	rail_mesh.size = Vector3(0.07, 0.15, 1.0)
 	Parts.multi(_root, post_mesh, posts, [], white).name = "FencePosts"
 	Parts.multi(_root, rail_mesh, rails, [], white).name = "FenceRails"
+
+
+## 助走の直線の土の道。コースと同じ土の素材で塗る。どの距離でも置いておく。
+func _build_launch_straights(layout: Dictionary) -> void:
+	var ribbon := _track.get_node_or_null("TrackRibbon") as CSGPolygon3D
+	var index := 0
+	for route: Dictionary in layout["routes"]:
+		var segments: Array = route.get("segments", [])
+		if segments.is_empty() or str(segments[0].get("type", "")) != "straight":
+			continue
+		var launch_length := float(segments[0].get("distance_m", 0.0))
+		var join_pose := CourseBuilder.route_pose(_track.curve, route, launch_length, _lap)
+		if join_pose.is_empty():
+			continue
+		var mesh := BoxMesh.new()
+		mesh.size = Vector3(TrackMath.TRACK_WIDTH_M, 0.12, launch_length)
+		var node := MeshInstance3D.new()
+		node.name = "%s%d" % [LAUNCH_STRAIGHT_NAME, index]
+		node.mesh = mesh
+		if ribbon != null:
+			node.material_override = ribbon.material
+		var travel: Vector3 = join_pose["travel"]
+		var center: Vector3 = join_pose["position"] - travel * (launch_length * 0.5)
+		node.transform = Transform3D(Basis.looking_at(travel, Vector3.UP), center + Vector3.UP * 0.02)
+		_root.add_child(node)
+		index += 1
 
 
 ## 点の並び（null は、柵を切る所）から、柱と横板の置き方を足す。

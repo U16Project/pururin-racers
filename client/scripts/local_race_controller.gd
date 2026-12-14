@@ -6,6 +6,7 @@ const ReplayCelebration := preload("res://scripts/replay/replay_celebration.gd")
 const ReplayPanel := preload("res://scripts/replay/replay_panel.gd")
 const GoalVisual := preload("res://scripts/presentation/goal_visual.gd")
 const CourseMarkers := preload("res://scripts/presentation/course_markers.gd")
+const CourseLines := preload("res://scripts/presentation/course_lines.gd")
 const RaceVenue := preload("res://scripts/presentation/race_venue.gd")
 const StartGate := preload("res://scripts/presentation/start_gate.gd")
 const FinishCelebration := preload("res://scripts/presentation/finish_celebration.gd")
@@ -201,7 +202,6 @@ var _final_stretch_ambience_fading := false
 var _contact_sound_was_touching := false
 var _race_distance_m: float = RaceSession.DEFAULT_DISTANCE_M
 var _race_route: Dictionary = {}
-var _launch_visual: MeshInstance3D
 var _telemetry_recorder := RaceTelemetryRecorder.new()
 ## 常時表示のHUD。詳細な診断テキスト（_hud_label）はF3で切り替えるデバッグ表示。
 var _race_hud: Control
@@ -348,9 +348,6 @@ func _ready() -> void:
 	_race_route = CourseBuilder.route_for_distance(
 		CourseBuilder.load_layout(), _race_distance_m
 	)
-	_launch_visual = MeshInstance3D.new()
-	_launch_visual.name = "RouteLaunchStraight"
-	_track.add_child(_launch_visual)
 	if LocalRaceMath.Config.values().is_empty():
 		_hud_label.text = "レース設定を確認してください：" + LocalRaceMath.Config.last_error
 		set_process(false)
@@ -1628,15 +1625,11 @@ func _place_markers() -> void:
 		_track.curve, _race_route, _race_distance_m, LocalRaceMath.lap_length_m()
 	)
 	var goal_path := float(goal_pose.get("mainline_distance", LocalRaceMath.goal_path_m()))
-	_place_line_marker(
-		_goal_marker,
-		goal_path,
-		Color(0.95, 0.95, 0.95)
-	)
+	CourseLines.place_goal(_goal_marker, _track, goal_path)
 	_goal_visual.place(_track, goal_path)
 	_goal_visual.set_laps_to_go(GoalVisual.laps_to_go(_race_distance_m, LocalRaceMath.lap_length_m(), 0.0))
 	_goal_visual.set_carpet_shown(_race_distance_m < LocalRaceMath.Config.number("goal_carpet_show_remaining_m"))
-	_place_route_marker(_start_marker, 0.0, Color(0.2, 0.85, 0.45))
+	CourseLines.place_start(_start_marker, _track, _race_route)
 	_start_marker.visible = true
 	_course_markers.place(
 		_track, _race_route, _race_distance_m, LocalRaceMath.lap_length_m(),
@@ -1644,7 +1637,6 @@ func _place_markers() -> void:
 		LocalRaceMath.Config.number("course_marker_sign_max_remaining_m"),
 		LocalRaceMath.Config.number("course_marker_sign_visible_distance_m")
 	)
-	_update_launch_visual()
 	_venue.place(_track, ($Ground as MeshInstance3D).get_surface_override_material(0), CourseBuilder.load_layout(), _race_route, RaceSession.is_course_only())
 	# ブラウザ版では、太陽の影を出さない（白っぽくなるため）。
 	SunShadow.apply($Sun as DirectionalLight3D)
@@ -1714,76 +1706,6 @@ func _warm_up_first_draw() -> void:
 	var warmup := FirstDrawWarmup.new()
 	warmup.setup(_track.to_global(center), radius)
 	add_child(warmup)
-
-
-func _place_route_marker(node: MeshInstance3D, route_distance_m: float, color: Color) -> void:
-	var pose := CourseBuilder.route_pose(
-		_track.curve, _race_route, route_distance_m, LocalRaceMath.lap_length_m()
-	)
-	if pose.is_empty():
-		return
-	var box := BoxMesh.new()
-	box.size = Vector3(15.0, 0.035, 0.12)
-	node.mesh = box
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mat.emission_enabled = true
-	mat.emission = color * 1.2
-	mat.emission_energy_multiplier = 2.0
-	node.material_override = mat
-	var basis := Basis.looking_at(pose["travel"], Vector3.UP)
-	node.global_transform = _track.global_transform * Transform3D(
-		basis, pose["position"] + Vector3.UP * 0.14
-	)
-
-
-func _update_launch_visual() -> void:
-	if _launch_visual == null:
-		return
-	var segments: Array = _race_route.get("segments", [])
-	if segments.is_empty() or str(segments[0].get("type", "")) != "straight":
-		_launch_visual.visible = false
-		return
-	var launch_length := float(segments[0].get("distance_m", 0.0))
-	var join_pose := CourseBuilder.route_pose(
-		_track.curve, _race_route, launch_length, LocalRaceMath.lap_length_m()
-	)
-	var mesh := BoxMesh.new()
-	mesh.size = Vector3(15.0, 0.12, launch_length)
-	_launch_visual.mesh = mesh
-	# 助走の直線は、コースと同じ土の素材で塗る。
-	_launch_visual.material_override = ($TrackPath/TrackRibbon as CSGPolygon3D).material
-	_launch_visual.visible = true
-	var travel: Vector3 = join_pose["travel"]
-	var center: Vector3 = join_pose["position"] - travel * (launch_length * 0.5)
-	_launch_visual.global_transform = _track.global_transform * Transform3D(
-		Basis.looking_at(travel, Vector3.UP), center + Vector3.UP * 0.02
-	)
-
-
-func _place_line_marker(node: MeshInstance3D, path_d: float, color: Color) -> void:
-	var xf: Transform3D = _track.curve.sample_baked_with_rotation(path_d)
-	var travel := -xf.basis.z
-	travel.y = 0.0
-	if travel.length_squared() < 1e-8:
-		travel = Vector3(0.0, 0.0, -1.0)
-	else:
-		travel = travel.normalized()
-	var box := BoxMesh.new()
-	# X = コース横断、Z = 進行方向の幅を持つ、地面より上の帯。
-	box.size = Vector3(15.0, 0.035, 0.12)
-	node.mesh = box
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = color
-	mat.emission_enabled = true
-	mat.emission = color * 1.2
-	mat.emission_energy_multiplier = 2.0
-	node.material_override = mat
-	var basis := Basis.looking_at(travel, Vector3.UP)
-	node.global_transform = _track.global_transform * Transform3D(
-		basis,
-		xf.origin + Vector3.UP * 0.14
-	)
 
 
 func _share_snapshots() -> void:

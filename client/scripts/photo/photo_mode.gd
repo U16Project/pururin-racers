@@ -14,6 +14,9 @@ const Session := preload("res://scripts/race_session.gd")
 const Shadow := preload("res://scripts/presentation/sun_shadow.gd")
 const GoalVisual := preload("res://scripts/presentation/goal_visual.gd")
 const StartGate := preload("res://scripts/presentation/start_gate.gd")
+const PaddockRing := preload("res://scripts/presentation/paddock_ring.gd")
+const CourseMarkers := preload("res://scripts/presentation/course_markers.gd")
+const CourseLines := preload("res://scripts/presentation/course_lines.gd")
 const RaceInput := preload("res://scripts/input/race_controller_input.gd")
 
 var settings: Dictionary
@@ -47,9 +50,19 @@ var syncing := false
 var capturing := false
 var goal_visual := GoalVisual.new()
 var start_gate := StartGate.new()
+var course_markers := CourseMarkers.new()
+var venue := Venue.new()
+## 今、会場を作っているレースの距離（m）。最初は、レース選択で選んだ距離。
+var distance_m := 0.0
+var distances: Array[float] = []
+var distance_choice: OptionButton
+var start_line := MeshInstance3D.new()
+var goal_line := MeshInstance3D.new()
 var markers: Dictionary
 var goal_shown: CheckButton
 var start_shown: CheckButton
+var paddock_shown: CheckButton
+var signs_shown: CheckButton
 var carpet_shown: CheckButton
 var laps: SpinBox
 var menu_preview: Control
@@ -119,14 +132,14 @@ func _build_world() -> void:
 	track = world.get_node("TrackPath")
 	Math.apply_course_to_path(track)
 	var layout := Course.load_layout()
-	var route := Course.route_for_distance(layout, Session.selected_distance_m())
-	var ground: MeshInstance3D = world.get_node("Ground")
-	Venue.new().place(track, ground.get_surface_override_material(0), layout, route, Session.is_course_only())
-	var goal_pose := Course.route_pose(track.curve, route, Session.selected_distance_m(), Math.lap_length_m())
-	var goal_path := float(goal_pose.get("mainline_distance", Math.goal_path_m()))
-	goal_visual.place(track, goal_path)
-	start_gate.place(track, route, Math.lap_length_m())
-	_apply_markers()
+	for route: Dictionary in layout["routes"]:
+		distances.append(float(route["distance_m"]))
+	start_line.name = "StartMarker"
+	goal_line.name = "GoalMarker"
+	world.add_child(start_line)
+	world.add_child(goal_line)
+	distance_m = Session.selected_distance_m()
+	place_course()
 	Shadow.apply(world.get_node("Sun"))
 	if Session.is_course_only():
 		world.get_node("Sun").shadow_enabled = false
@@ -137,6 +150,40 @@ func _build_world() -> void:
 	camera.far = float(settings["camera_far_m"])
 	camera.fov = float(settings["fov_deg"])
 	camera.current = true
+
+## 距離に合わせて、会場（柵の切れ目・助走の直線）、ゲート、門、光る線、看板、パドックを作り直す。
+## どれもレースと同じ部品・同じ値で置く。置いたぷるりんとカメラは動かさない。
+func place_course() -> void:
+	var layout := Course.load_layout()
+	var route := Course.route_for_distance(layout, distance_m)
+	var ground: MeshInstance3D = world.get_node("Ground")
+	venue.place(track, ground.get_surface_override_material(0), layout, route, Session.is_course_only())
+	var goal_pose := Course.route_pose(track.curve, route, distance_m, Math.lap_length_m())
+	var goal_path := float(goal_pose.get("mainline_distance", Math.goal_path_m()))
+	goal_visual.place(track, goal_path)
+	start_gate.place(track, route, Math.lap_length_m())
+	CourseLines.place_start(start_line, track, route)
+	CourseLines.place_goal(goal_line, track, goal_path)
+	course_markers.place(
+		track, route, distance_m, Math.lap_length_m(),
+		Math.Config.number("course_marker_sign_interval_m"),
+		Math.Config.number("course_marker_sign_max_remaining_m"),
+		Math.Config.number("course_marker_sign_visible_distance_m")
+	)
+	# パドックは、レース前の見せ方と同じ部品・同じ置き場所の計算で置く。ゲートの真ん中は、スタート位置のコースの上。
+	var old_ring := world.get_node_or_null(PaddockRing.ROOT_NAME)
+	if old_ring != null:
+		old_ring.free()
+	var start_pose := Course.route_pose(track.curve, route, 0.0, Math.lap_length_m())
+	var gate_center := track.to_global(start_pose["position"])
+	gate_center.y = ground_height(gate_center)
+	var goal_node := track.get_node(GoalVisual.ROOT_NAME) as Node3D
+	PaddockRing.build(world, PaddockRing.frame(track, route, goal_node.global_position, gate_center))
+	_apply_markers()
+
+func _select_distance(index: int) -> void:
+	distance_m = distances[index]
+	place_course()
 
 func _button(text: String, callback: Callable) -> Button:
 	var button := MenuStyle.pill_button(text, "secondary", 16)
@@ -195,6 +242,11 @@ func _build_ui() -> void:
 	_button("オプションへ戻る", func(): get_tree().change_scene_to_file("res://scenes/options.tscn"))
 	fov = _number("画角（FOV）", float(settings["rotation_step_deg"]), func(value: float): camera.fov = value, float(settings["fov_min_deg"]), float(settings["fov_max_deg"]))
 	fov.value = camera.fov
+	var distance_names: Array = []
+	for each: float in distances:
+		distance_names.append("%dm" % int(each))
+	distance_choice = _choice("レースの距離（会場・ゲート・線・看板を作り直す）", distance_names, _select_distance)
+	distance_choice.select(maxi(distances.find(distance_m), 0))
 	var source_names: Array = []
 	for id: String in Mine.ids():
 		sources.append({"id": id})
@@ -223,6 +275,8 @@ func _build_ui() -> void:
 	_button("選んだ子を削除", _delete_actor)
 	goal_shown = _check("GOAL アーチを表示", bool(markers["goal_shown"]), func(value: bool): markers["goal_shown"] = value; _apply_markers())
 	start_shown = _check("スタートゲートを表示", bool(markers["start_shown"]), func(value: bool): markers["start_shown"] = value; _apply_markers())
+	paddock_shown = _check("パドックを表示", bool(markers["paddock_shown"]), func(value: bool): markers["paddock_shown"] = value; _apply_markers())
+	signs_shown = _check("残り距離の看板を表示", bool(markers["signs_shown"]), func(value: bool): markers["signs_shown"] = value; _apply_markers())
 	laps = _number("GOAL までの残り周回", 1, func(value: float): markers["laps_to_go"] = int(value); _apply_markers(), 0, 1)
 	laps.allow_greater = true
 	laps.set_value_no_signal(float(markers["laps_to_go"]))
@@ -264,7 +318,7 @@ func _build_ui() -> void:
 	_update_guide()
 
 func _update_guide() -> void:
-	guide.text = "WASD 移動／Q・E 上下／右ドラッグ 向き／Shift 高速\nパッド：Y メニュー⇔移動／左 移動・右 向き／LB・RB または L2・R2 上下／左押込 高速\nTab・Y UI表示／F12・START 撮影　現在：%s" % ("カメラ移動" if controls.navigating else "メニュー操作")
+	guide.text = "WASD 移動／Q・E 上下／右ドラッグ 向き／Shift 速い／Shift+Ctrl さらに倍速\nパッド：Y メニュー⇔移動／左 移動・右 向き／LB・RB 上下／RT 速い／LT+RT さらに倍速\nTab・Y UI表示／F12・START 撮影　現在：%s" % ("カメラ移動" if controls.navigating else "メニュー操作")
 
 func _toggle_ui() -> void:
 	if capturing:
@@ -436,7 +490,7 @@ func layout_data() -> Dictionary:
 		var entry := actor.duplicate(true)
 		entry.erase("body")
 		saved.append(entry)
-	return {"version": 2, "markers": markers.duplicate(true), "camera": {"position": Data.vector_data(camera.position), "rotation": Data.vector_data(camera.rotation), "fov": camera.fov}, "actors": saved}
+	return {"version": 2, "distance_m": distance_m, "markers": markers.duplicate(true), "camera": {"position": Data.vector_data(camera.position), "rotation": Data.vector_data(camera.rotation), "fov": camera.fov}, "actors": saved}
 
 func _save() -> void:
 	var error := Data.save_layout(Data.folder().path_join(Data.stamp() + ".json"), layout_data())
@@ -464,9 +518,15 @@ func _load_selected() -> void:
 	camera.fov = float(data["camera"]["fov"])
 	fov.value = camera.fov
 	markers = Data.layout_markers(data)
+	if data.has("distance_m"):
+		distance_m = float(data["distance_m"])
+		distance_choice.select(maxi(distances.find(distance_m), 0))
+		place_course()
 	_apply_markers()
 	goal_shown.set_pressed_no_signal(bool(markers["goal_shown"]))
 	start_shown.set_pressed_no_signal(bool(markers["start_shown"]))
+	paddock_shown.set_pressed_no_signal(bool(markers["paddock_shown"]))
+	signs_shown.set_pressed_no_signal(bool(markers["signs_shown"]))
 	carpet_shown.set_pressed_no_signal(bool(markers["carpet_shown"]))
 	laps.set_value_no_signal(float(markers["laps_to_go"]))
 	for actor: Dictionary in data["actors"]:
@@ -550,8 +610,13 @@ func _check(text: String, value: bool, callback: Callable) -> CheckButton:
 	return check
 
 func _apply_markers() -> void:
+	# 光る線は、レースと同じく、ゴールの線は門と、スタートの線はゲートと、いっしょに出し入れする。
 	track.get_node(GoalVisual.ROOT_NAME).visible = bool(markers["goal_shown"])
+	goal_line.visible = bool(markers["goal_shown"])
 	track.get_node(StartGate.ROOT_NAME).visible = bool(markers["start_shown"])
+	start_line.visible = bool(markers["start_shown"])
+	track.get_node(CourseMarkers.ROOT_NAME).visible = bool(markers["signs_shown"])
+	world.get_node(PaddockRing.ROOT_NAME).visible = bool(markers["paddock_shown"])
 	goal_visual.set_laps_to_go(int(markers["laps_to_go"]))
 	goal_visual.set_carpet_shown(bool(markers["carpet_shown"]))
 

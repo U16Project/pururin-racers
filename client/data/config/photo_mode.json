@@ -1,6 +1,7 @@
 {
-  "move_m_per_s": 12.0,
+  "move_m_per_s": 30.0,
   "fast_multiplier": 4.0,
+  "faster_multiplier": 2.0,
   "pad_turn_rad_per_s": 1.8,
   "mouse_rad_per_pixel": 0.004,
   "stick_deadzone": 0.18,
@@ -31,6 +32,8 @@
   "markers": {
     "goal_shown": true,
     "start_shown": true,
+    "paddock_shown": true,
+    "signs_shown": true,
     "laps_to_go": 0,
     "carpet_shown": true
   },

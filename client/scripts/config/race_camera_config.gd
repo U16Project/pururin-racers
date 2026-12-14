@@ -4,6 +4,7 @@ extends RefCounted
 const PATH := "res://data/config/race_camera.json"
 const RANGES := {
 	"camera_move_mps": [0.01, 100.0],
+	"camera_free_move_mps": [0.01, 100.0],
 	"camera_turn_radps": [0.01, 10.0],
 	"camera_mouse_rad_per_pixel": [0.0001, 0.1],
 	"camera_pitch_limit_deg": [1.0, 89.0],

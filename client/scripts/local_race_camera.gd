@@ -274,7 +274,7 @@ func _process_controls(delta: float) -> void:
 	if replay_free:
 		var horizontal := Basis(Vector3.UP, rotation.y)
 		var slide := 0.0 if triggers.x > 0.0 and triggers.y > 0.0 else triggers.y - triggers.x
-		global_position += horizontal * Vector3(movement.x + slide, 0.0, movement.y) * speed * delta
+		global_position += horizontal * Vector3(movement.x + slide, 0.0, movement.y) * CameraConfig.number("camera_free_move_mps") * delta
 		var down := RaceControllerInput.button_down(JOY_BUTTON_LEFT_SHOULDER) or Input.is_physical_key_pressed(KEY_COMMA)
 		var up := RaceControllerInput.button_down(JOY_BUTTON_RIGHT_SHOULDER) or Input.is_physical_key_pressed(KEY_PERIOD)
 		global_position.y = maxf(CameraConfig.number("camera_min_height_m"), global_position.y + (float(up) - float(down)) * CameraConfig.number("camera_vertical_mps") * delta)
