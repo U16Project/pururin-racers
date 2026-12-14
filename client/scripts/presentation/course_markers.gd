@@ -48,6 +48,7 @@ const COLOR_SIGN_FRAME := Parts.COLOR_GOLD
 const COLOR_SIGN_NUMBER := Parts.COLOR_WHITE
 const COLOR_SIGN_POST := Parts.COLOR_WOOD
 
+const ROOT_NAME := "CourseMarkers"
 var _root: Node3D
 
 
@@ -104,7 +105,7 @@ func place(track: Path3D, route: Dictionary, race_distance_m: float, lap_length_
 	if _root != null:
 		_root.free()
 	_root = Node3D.new()
-	_root.name = "CourseMarkers"
+	_root.name = ROOT_NAME
 	track.add_child(_root)
 	_place_signs(track, route, race_distance_m, lap_length_m, sign_interval_m, sign_max_remaining_m)
 	for sign in _root.get_children():

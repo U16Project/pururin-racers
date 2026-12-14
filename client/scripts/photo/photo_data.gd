@@ -1,6 +1,7 @@
 extends RefCounted
 ## 撮影設定、配置の保存、画像候補。背景の採用以外は user:// 内だけを扱う。
 const Look := preload("res://scripts/config/pururin_look_config.gd")
+const Course := preload("res://scripts/course_builder.gd")
 const CONFIG_PATH := "res://data/config/photo_mode.json"
 const BACKGROUNDS := {
 	"race_select": "res://assets/ui/race_select_background.jpg",
@@ -61,11 +62,15 @@ static func _numbers(value: Variant, count: int) -> bool:
 static func valid_layout(data: Variant) -> bool:
 	if not data is Dictionary or (data.get("version") != 1 and data.get("version") != 2) or not data.get("camera") is Dictionary or not data.get("actors") is Array:
 		return false
+	# 距離は、コースにあるレースの距離だけ。無ければ、今の距離のまま読む（古い保存）。
+	if data.has("distance_m"):
+		if not _numbers([data["distance_m"]], 1) or Course.route_for_distance(Course.load_layout(), float(data["distance_m"])).is_empty():
+			return false
 	if data.has("markers"):
 		if not data["markers"] is Dictionary:
 			return false
 		var markers: Dictionary = data["markers"]
-		for key: String in ["goal_shown", "start_shown", "carpet_shown"]:
+		for key: String in ["goal_shown", "start_shown", "paddock_shown", "signs_shown", "carpet_shown"]:
 			if markers.has(key) and not markers[key] is bool:
 				return false
 		if markers.has("laps_to_go") and (not _numbers([markers["laps_to_go"]], 1) or float(markers["laps_to_go"]) < 0 or float(markers["laps_to_go"]) != floorf(float(markers["laps_to_go"]))):

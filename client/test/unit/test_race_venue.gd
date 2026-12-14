@@ -135,3 +135,26 @@ func test_start_gate_is_cleared_after_the_start() -> void:
 	gate.clear_after_start(0.05)
 	await wait_seconds(0.3)
 	assert_false(gate.is_out())
+
+
+func test_launch_straights_stay_for_every_distance() -> void:
+	var layout := CourseBuilder.load_layout()
+	var routes := _routes_by_launch(layout)
+	for route: Dictionary in layout["routes"]:
+		var track := _track()
+		var venue := RaceVenue.new()
+		venue.place(track, StandardMaterial3D.new(), layout, route, true)
+		var root := track.get_node(RaceVenue.ROOT_NAME)
+		for i in routes["launch"].size():
+			var launch: Dictionary = routes["launch"][i]
+			var length := float(launch["segments"][0]["distance_m"])
+			var node := root.get_node("%s%d" % [RaceVenue.LAUNCH_STRAIGHT_NAME, i]) as MeshInstance3D
+			assert_not_null(node, "どの距離でも、助走の直線の土の道がある")
+			if node == null:
+				continue
+			# 前のレース側の置き方（つなぎ目から、長さの半分だけ戻った所）と同じ。
+			var join := CourseBuilder.route_pose(track.curve, launch, length, LocalRaceMath.lap_length_m())
+			var travel: Vector3 = join["travel"]
+			var expected := Transform3D(Basis.looking_at(travel, Vector3.UP), (join["position"] as Vector3) - travel * length * 0.5 + Vector3.UP * 0.02)
+			assert_true(node.transform.is_equal_approx(expected))
+			assert_eq((node.mesh as BoxMesh).size, Vector3(TrackMath.TRACK_WIDTH_M, 0.12, length))
