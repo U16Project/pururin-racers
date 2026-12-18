@@ -1,0 +1,12 @@
+{
+  "_説明": "合言葉と手順の道具の対応表。claude-my-config の procedure_guard が読む。合言葉が発言にあれば、その道具を最後まで成功させないと作業を終われない。",
+  "procedures": [
+    {
+      "name": "アップ",
+      "pattern": "アップ(?!デート|グレード|ロード)|上げて",
+      "command": "bash tools/up.sh",
+      "usage": "bash tools/up.sh \"コミットの説明文\"",
+      "description": "GitHub に上げる → Web 版を書き出す → オンライン用サーバーへ送る、を順番に全部実行する"
+    }
+  ]
+}
