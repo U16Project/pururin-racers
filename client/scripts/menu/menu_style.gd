@@ -270,7 +270,7 @@ static func guide_button(row: HBoxContainer, kind: String, text: String) -> Butt
 	var mark_width := ButtonMark.mark_width(kind, 24.0)
 	var padding := box(Color(0.0, 0.0, 0.0, 0.0), 0, 0.0, 0.0)
 	padding.content_margin_left = mark_width + 8.0
-	for state in ["normal", "hover", "pressed", "hover_pressed"]:
+	for state in ["normal", "hover", "pressed", "hover_pressed", "disabled"]:
 		button.add_theme_stylebox_override(state, padding)
 	row.add_child(button)
 	var node := mark(kind, 24.0)

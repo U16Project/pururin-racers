@@ -302,17 +302,27 @@ static func draw_attribute_mark(canvas: Object, c: Vector2, mark_size: float, at
 			_fill_with_outline(canvas, flame, color)
 			canvas.draw_circle(c + Vector2(0.0, 0.42) * r, r * 0.3, Color(1.0, 0.85, 0.4, 0.9))
 		"wind":
-			for row in 3:
-				var y := (float(row) - 1.0) * r * 0.6
-				var length := r * (1.0 if row == 1 else 0.7)
-				var line := PackedVector2Array()
-				for index in 9:
-					var t := float(index) / 8.0
-					line.append(c + Vector2(lerpf(-length, length, t), y + sin(t * PI) * -r * 0.22))
-				canvas.draw_polyline(line, MenuStyle.COLOR_OUTLINE, 5.0, true)
-				canvas.draw_polyline(line, color, 2.6, true)
+			# 長さの違う3本の線。上と下の線は、右の先が上・下へくるっと丸まる（風が吹いている形）。
+			var width_scale := mark_size / 22.0
+			for line in [_wind_line(c, r, -0.6, -1.0, 0.55, 0.28, true), _wind_line(c, r, 0.05, -0.6, 0.85, 0.0, true), _wind_line(c, r, 0.65, -1.0, 0.25, 0.26, false)]:
+				canvas.draw_polyline(line, MenuStyle.COLOR_OUTLINE, 5.0 * width_scale, true)
+				canvas.draw_polyline(line, color, 2.6 * width_scale, true)
 		_:
 			push_error("属性の印がありません: %s" % attribute_id)
+
+
+## 風の印の1本：左から右へまっすぐ流れ、右の先で上（または下）へ丸まる線。位置と長さは、印の半径 r に対する割合。curl が0なら丸まらない。
+static func _wind_line(c: Vector2, r: float, y: float, left: float, right: float, curl: float, up: bool) -> PackedVector2Array:
+	var points := PackedVector2Array()
+	for index in 8:
+		points.append(c + Vector2(lerpf(left, right, float(index) / 7.0), y) * r)
+	if curl <= 0.0:
+		return points
+	var center := c + Vector2(right, y - curl if up else y + curl) * r
+	for index in range(1, 15):
+		var angle := PI * 0.5 - float(index) / 14.0 * PI * 1.5
+		points.append(center + Vector2(cos(angle), sin(angle) if up else -sin(angle)) * curl * r)
+	return points
 
 
 static func _fill_with_outline(canvas: Object, points: PackedVector2Array, color: Color) -> void:

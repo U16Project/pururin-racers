@@ -103,6 +103,7 @@ var _replay_playing := true
 var _replay_recording := false
 var _replay_path := ""
 var _replay_button: Button
+var _save_vtr_button: Button
 var _replay_panel: CanvasLayer
 ## 再生速度の段（replay.json の speeds の何番目か）。
 var _replay_speed_index := 0
@@ -365,6 +366,7 @@ func _ready() -> void:
 		return
 	_place_markers()
 	_spawn_field()
+	_save_vtr_button.visible = not _replay and _records_replay()
 	if _is_online_host():
 		_stop_presentation_for_server()
 	else:
@@ -1178,7 +1180,8 @@ func _spawn_field() -> void:
 			body.set_process(false)
 		_runners.append(runner)
 		_runners_by_id[runner_id] = runner
-		var peer_id := int(entry.get("peer_id", 0))
+		# VTRでは、記録に残ったオンラインの通信の番号を使わない（使うと、サーバーの上のレースと取り違えて、画面の動きを止めてしまう）。自分の枠かは「player」の印で決める。
+		var peer_id := 0 if _replay else int(entry.get("peer_id", 0))
 		# オンラインのゲーム側：全員、サーバーから届いた状態を映すだけ。自分の番号の走者が、この画面の「自分」。
 		if _online_view:
 			runner.set("puppet", true)
@@ -2385,8 +2388,23 @@ func _build_result_board() -> void:
 	_replay_button.disabled = true
 	_replay_button.visible = not RaceSession.is_online_view() and not RaceSession.has_online_entries() and not _replay
 	_replay_button.pressed.connect(_watch_last_replay)
-	box.add_child(_replay_button)
-	box.move_child(_replay_button, buttons.get_index())
+	var replay_buttons := HBoxContainer.new()
+	replay_buttons.name = "ReplayButtons"
+	replay_buttons.add_theme_constant_override("separation", 12)
+	box.add_child(replay_buttons)
+	box.move_child(replay_buttons, buttons.get_index())
+	replay_buttons.add_child(_replay_button)
+	_replay_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_save_vtr_button = MenuStyle.pill_button("VTRを準備中", "quiet", 20, true)
+	_save_vtr_button.name = "SaveVtrButton"
+	_save_vtr_button.disabled = true
+	_save_vtr_button.visible = false
+	_save_vtr_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_save_vtr_button.pressed.connect(_save_last_vtr)
+	UIAudio.bind_button_sound(_save_vtr_button, "confirmation")
+	replay_buttons.add_child(_save_vtr_button)
+	_replay_button.focus_neighbor_right = _replay_button.get_path_to(_save_vtr_button)
+	_save_vtr_button.focus_neighbor_left = _save_vtr_button.get_path_to(_replay_button)
 	_result_return_button.reparent(buttons)
 	MenuStyle.style_pill_button(_result_return_button, "quiet", 20, 22, true)
 	_result_return_button.custom_minimum_size = Vector2(0.0, 56.0)
@@ -2489,12 +2507,19 @@ func _records_replay() -> bool:
 	return not _is_online_host() and (not _online_view or _player != null)
 
 
-## VTRの一覧に出す見出し：日時・レースの名前・自分の子と順位・1着のタイム。
+## VTRの一覧に出す見出し：日時・レースの名前・自分のぷるりんと順位・1着のタイム。
 func _replay_summary() -> Dictionary:
 	var label := race_label()
 	var summary := {"format_version": ReplayTape.FORMAT_VERSION, "game_version": _replay_tape.data["game_version"], "created_unix": _replay_tape.data["created_unix"],
+		"entries": [],
 		"kind": label["kind"][0], "kind_color": label["kind"][1], "title": label["title"], "field_size": _runners.size(),
 		"pururin": str(_player.get("display_name")) if _player != null else "", "place": -1, "winner_time": "", "finished": false}
+	for entry: Dictionary in _replay_tape.data["header"]["entries"]:
+		var place := -1
+		for state: Dictionary in _replay_tape.data["frames"].back()["runners"]:
+			if str(state["id"]) == str(entry.get("runner_id", entry["id"])):
+				place = int(state["finish_order"])
+		(summary["entries"] as Array).append({"trainer": str(entry["trainer_name"]), "pururin": str(entry["pururin"].get("display_name", "—")), "place": place})
 	for row: Dictionary in _replay_tape.data["results"]:
 		summary["finished"] = true
 		if int(row["place"]) == 1:
@@ -2544,6 +2569,7 @@ func _save_replay() -> void:
 	var result: Dictionary = _replay_tape.save_file(_replay_path, _replay_summary())
 	if result.has("error"):
 		_replay_button.text = "VTRの保存に失敗"
+		_save_vtr_button.text = "VTRの保存に失敗"
 		push_error(str(result["error"]))
 		return
 	# 手元には、新しいほうから決めた件数だけ残す。
@@ -2551,7 +2577,25 @@ func _save_replay() -> void:
 		push_error(error)
 	_replay_button.text = "VTRを見る"
 	_replay_button.disabled = false
+	_save_vtr_button.visible = not _replay and _records_replay()
+	_save_vtr_button.text = "VTRを保存"
+	_save_vtr_button.disabled = false
 	print("VTR %dm: 圧縮前 %d bytes / 圧縮後 %d bytes (%s)" % [int(_race_distance_m), result["raw_bytes"], result["compressed_bytes"], _replay_path])
+
+
+func _save_last_vtr() -> void:
+	if _save_vtr_button.disabled or _replay or _replay_recording:
+		return
+	var result := ReplayTape.save_copy(_replay_path)
+	if result.has("error"):
+		_save_vtr_button.text = "保存に失敗・もう一度"
+		UIAudio.play_error()
+		push_error(str(result["error"]))
+		return
+	_save_vtr_button.text = "保存しました"
+	_save_vtr_button.disabled = true
+	if _result_panel.visible:
+		_result_return_button.grab_focus()
 
 
 func _watch_last_replay() -> void:
@@ -2594,6 +2638,8 @@ func _start_replay() -> void:
 	_camera.call("enable_replay")
 	_result_retry_button.visible = false
 	_replay_button.visible = false
+	# 結果の板の「戻る」ボタンは、VTRでは「観戦をやめる」（B・Esc か、押して、一覧かレース選択へ戻る）。
+	_result_return_button.text = "観戦をやめる"
 	_result_return_button.focus_mode = Control.FOCUS_NONE
 	_touch_controls.hide()
 	_start_notch_hint.hide()
@@ -2645,6 +2691,11 @@ func _replay_input(event: InputEvent) -> void:
 			_replay_panel.call("move_menu_focus", -1)
 		elif _replay_pressed(event, JOY_BUTTON_DPAD_DOWN, KEY_DOWN):
 			_replay_panel.call("move_menu_focus", 1)
+		return
+	# 結果の板が出ている間は、B・Esc で板の「観戦をやめる」を押す（ふつうのレースの結果の板と同じ。再生中の B は何もしない）。
+	if _result_panel.visible and (event.is_action_pressed("ui_cancel") or RaceControllerInput.is_cancel_pressed(event)):
+		get_viewport().set_input_as_handled()
+		RaceControllerInput.activate_control(_result_return_button)
 		return
 	# START：観戦をやめる・パドックへ戻る・再生を続ける を選ぶメニュー（導入の間も開ける）。
 	if RaceControllerInput.is_menu_pressed(event):

@@ -4,6 +4,7 @@ extends RefCounted
 const Config := preload("res://scripts/replay/replay_config.gd")
 const FORMAT_VERSION := 2
 const FOLDER := "user://replays"
+const SAVED_FOLDER := "user://replays_saved"
 ## 一覧に出す見出し（日時・レースの名前・自分の順位など）を、VTRと同じ名前の小さなファイルに置く（一覧で重いVTRを開かないため）。
 const SUMMARY_EXTENSION := "info"
 const CONTINUOUS := ["progress", "offset", "speed", "actual_speed", "heart", "stamina_ratio", "air_aero", "air_draft", "air_base", "air_rear", "dash_ratio", "boost_ratio"]
@@ -192,3 +193,42 @@ static func _newest_first(folder: String) -> Array:
 	# 名前は「保存した時刻（秒）-細かい時刻」なので、名前の数の大きいほうが新しい。
 	paths.sort_custom(func(a: String, b: String) -> bool: return a.get_file().naturalnocasecmp_to(b.get_file()) > 0)
 	return paths
+
+## 同じファイル名を、同じレースの印にする（一覧の★もこの判定を使う）。
+static func saved_path(path: String, folder: String = SAVED_FOLDER) -> String:
+	return folder.path_join(path.get_file())
+
+static func is_saved(path: String, folder: String = SAVED_FOLDER) -> bool:
+	return FileAccess.file_exists(saved_path(path, folder))
+
+## 自動保存とは別の場所へ写す。すでにあれば、そのままにする。
+static func save_copy(path: String, folder: String = SAVED_FOLDER) -> Dictionary:
+	if is_saved(path, folder):
+		return {}
+	var err := DirAccess.make_dir_recursive_absolute(folder)
+	if err != OK:
+		return {"error": "VTRの保存先を作れません: %s" % err}
+	var target := saved_path(path, folder)
+	var source_info := summary_path(path)
+	var target_info := summary_path(target)
+	if FileAccess.file_exists(source_info):
+		err = DirAccess.copy_absolute(source_info, target_info)
+		if err != OK:
+			return {"error": "VTRの見出しを写せません: %s" % err}
+	err = DirAccess.copy_absolute(path, target)
+	if err != OK:
+		for partial in [target, target_info]:
+			if FileAccess.file_exists(partial):
+				DirAccess.remove_absolute(partial)
+		return {"error": "VTRを写せません: %s" % err}
+	return {}
+
+## 保存したVTRだけを消す。自動保存側には触れない。
+static func delete_saved(path: String, folder: String = SAVED_FOLDER) -> Dictionary:
+	var target := saved_path(path, folder)
+	for item in [target, summary_path(target)]:
+		if FileAccess.file_exists(item):
+			var err := DirAccess.remove_absolute(item)
+			if err != OK:
+				return {"error": "VTRを消せません: %s" % err}
+	return {}

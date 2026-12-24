@@ -13,20 +13,25 @@ const Gate := preload("res://scripts/presentation/start_gate.gd")
 const ReplayPanel := preload("res://scripts/replay/replay_panel.gd")
 const CameraConfig := preload("res://scripts/config/race_camera_config.gd")
 const Camera := preload("res://scripts/local_race_camera.gd")
+const VtrList := preload("res://scripts/replay/vtr_list.gd")
 const ListScene := preload("res://scenes/vtr_list.tscn")
 const PreRaceShow := preload("res://scripts/presentation/pre_race_show.gd")
 var _folder := "user://test_replay_%d" % Time.get_ticks_usec()
+var _saved_folder := _folder + "_saved"
 
 func after_each() -> void:
 	Session.replay_data = {}
+	VtrList._last_room = 0
+	VtrList._last_path = ""
 	for key: Key in [KEY_LEFT, KEY_RIGHT, KEY_SHIFT, KEY_W, KEY_A, KEY_S, KEY_D, KEY_Q, KEY_E, KEY_COMMA, KEY_PERIOD]:
 		_hold_key(key, false)
 	for axis: JoyAxis in [JOY_AXIS_LEFT_X, JOY_AXIS_LEFT_Y, JOY_AXIS_RIGHT_X, JOY_AXIS_RIGHT_Y, JOY_AXIS_TRIGGER_LEFT, JOY_AXIS_TRIGGER_RIGHT]:
 		_camera_axis(axis, 0.0)
-	if DirAccess.dir_exists_absolute(_folder):
-		for name in DirAccess.get_files_at(_folder):
-			DirAccess.remove_absolute(_folder.path_join(name))
-		DirAccess.remove_absolute(_folder)
+	for folder in [_folder, _saved_folder]:
+		if DirAccess.dir_exists_absolute(folder):
+			for name in DirAccess.get_files_at(folder):
+				DirAccess.remove_absolute(folder.path_join(name))
+			DirAccess.remove_absolute(folder)
 
 func _state() -> Dictionary:
 	var runner := Node3D.new()
@@ -289,6 +294,23 @@ func test_speed_hold_scan_display_and_quit_controls() -> void:
 	assert_false(panel.call("is_menu_open"))
 	assert_true(race.is_inside_tree())
 
+## オンラインのレースの記録には、自分の枠にも通信の番号が残る。再生では、それでサーバー扱いにならず、自分のぷるりんを追って、画面も動く。
+func test_online_recording_replays_with_own_runner_camera_and_screen() -> void:
+	var tape := _tape()
+	tape.data.header.entries[0]["peer_id"] = 2
+	Session.replay_data = tape.data
+	var race := Scene.instantiate()
+	add_child_autofree(race)
+	race.set_process(false)
+	assert_false(race.call("_is_online_host"))
+	var runner: Node3D = race.get("_runners")[0]
+	assert_eq(race.get("_player"), runner)
+	assert_eq(race.get("_camera").get("_target"), runner)
+	assert_false(runner.get("remote_controlled"))
+	assert_true(runner.get("presentation_enabled"))
+	assert_ne(race.get("_camera").process_mode, Node.PROCESS_MODE_DISABLED)
+	assert_ne(race.get_node("UI").process_mode, Node.PROCESS_MODE_DISABLED)
+
 func test_replay_scene_seeks_across_start_goal_and_results_without_simulation() -> void:
 	var tape := _tape()
 	var distance: float = tape.data.header.distance_m
@@ -317,12 +339,22 @@ func test_replay_scene_seeks_across_start_goal_and_results_without_simulation() 
 	assert_true(runner.is_finished())
 	assert_eq(runner.get_finish_time(), 1.25)
 	assert_true(race.get("_result_panel").visible)
+	# 結果の板の下のボタンは「観戦をやめる」。板が出ている間は B で押せる（ここでは場面を変えないよう、押されたかだけ数える）。
+	var quit_button: Button = race.get("_result_return_button")
+	assert_eq(quit_button.text, "観戦をやめる")
+	quit_button.pressed.disconnect(Callable(race, "_return_to_race_select"))
+	var presses := [0]
+	quit_button.pressed.connect(func() -> void: presses[0] += 1)
+	race.call("_replay_input", _pad(JOY_BUTTON_B))
+	assert_eq(presses[0], 1)
 	race.call("_seek_replay", tape.duration())
 	assert_eq(race.get("_finish_hud_states")[runner]["heart_bpm"], tape.data.frames[2].runners[0].heart)
 	assert_false(race.get("_track").get_node(Gate.ROOT_NAME).visible)
 	race.call("_seek_replay", 0.0)
 	assert_false(runner.is_finished())
 	assert_false(race.get("_result_panel").visible)
+	race.call("_replay_input", _pad(JOY_BUTTON_B))
+	assert_eq(presses[0], 1, "板が出ていない間の B では、観戦をやめない")
 	assert_true(race.get("_track").get_node(Gate.ROOT_NAME).visible)
 	assert_true((race.get("_finish_hud_states") as Dictionary).is_empty())
 	var event := InputEventKey.new()
@@ -391,6 +423,7 @@ func test_vtr_list_shows_saved_races_newest_first() -> void:
 	assert_false(tape.save_file(_folder.path_join("3-1.vtr")).has("error"))
 	var screen: Control = ListScene.instantiate()
 	screen.set("folder", _folder)
+	screen.set("saved_folder", _saved_folder)
 	add_child_autofree(screen)
 	var rows := screen.find_child("List", true, false).get_children()
 	assert_eq(rows.size(), 3)
@@ -408,6 +441,7 @@ func test_vtr_list_shows_saved_races_newest_first() -> void:
 func test_vtr_list_without_vtrs_says_how_to_make_one() -> void:
 	var screen: Control = ListScene.instantiate()
 	screen.set("folder", _folder)
+	screen.set("saved_folder", _saved_folder)
 	add_child_autofree(screen)
 	assert_not_null(screen.find_child("Empty", true, false))
 
@@ -761,7 +795,7 @@ func test_shared_camera_config_validation_and_removed_replay_setting() -> void:
 	assert_false(Config.validate(replay_data).is_empty())
 
 func _guide_text(node: Node) -> String:
-	var result: String = node.text if node is Label else ""
+	var result: String = node.text if node is Label or node is Button else ""
 	for child in node.get_children():
 		result += _guide_text(child)
 	return result
@@ -879,3 +913,207 @@ func test_live_keyboard_shift_and_mouse_keep_offsets_and_limit_pitch() -> void:
 	camera.call("_camera_input", _key(KEY_R))
 	assert_eq(camera.get("_look_offset"), Vector2.ZERO)
 	assert_true(camera.position.is_equal_approx(position_before))
+
+
+func _vtr_screen() -> Control:
+	var screen := ListScene.instantiate()
+	screen.set("folder", _folder)
+	screen.set("saved_folder", _saved_folder)
+	add_child_autofree(screen)
+	return screen
+
+func test_saved_copy_is_identical_unique_and_not_pruned() -> void:
+	var path := _folder.path_join("1-1.vtr")
+	assert_false(_tape().save_file(path, _info("保存するレース")).has("error"))
+	assert_false(Tape.save_copy(path, _saved_folder).has("error"))
+	var saved := Tape.saved_path(path, _saved_folder)
+	assert_eq(FileAccess.get_file_as_bytes(saved), FileAccess.get_file_as_bytes(path))
+	assert_eq(FileAccess.get_file_as_bytes(Tape.summary_path(saved)), FileAccess.get_file_as_bytes(Tape.summary_path(path)))
+	assert_false(Tape.save_copy(path, _saved_folder).has("error"))
+	assert_eq(Tape.list(_saved_folder).size(), 1)
+	var keep := int(Config.number("keep_max"))
+	for i in keep:
+		assert_false(_tape().save_file(_folder.path_join("%d-1.vtr" % (i + 2)), _info(str(i))).has("error"))
+	assert_true(Tape.prune(keep, _folder).is_empty())
+	assert_eq(Tape.list(_folder).size(), keep)
+	assert_false(FileAccess.file_exists(path))
+	assert_true(Tape.is_saved(path, _saved_folder))
+	assert_true(FileAccess.file_exists(Tape.summary_path(saved)))
+
+func test_rooms_x_save_star_counts_and_delete_confirmation() -> void:
+	var path := _folder.path_join("1-1.vtr")
+	assert_false(_tape().save_file(path, _info("保存するレース")).has("error"))
+	var screen := _vtr_screen()
+	assert_eq((screen.find_child("Room0", true, false) as Button).text, "最近のレース　1/%d" % int(Config.number("keep_max")))
+	screen.call("_unhandled_input", _pad(JOY_BUTTON_X))
+	assert_true(Tape.is_saved(path, _saved_folder))
+	assert_true("★" in _guide_text(screen.find_child("List", true, false)))
+	assert_true(_guide_text(screen.get("_hints")).contains("保存済み"))
+	screen.call("_unhandled_input", _key(KEY_Z))
+	assert_eq(Tape.list(_saved_folder).size(), 1)
+	assert_eq((screen.find_child("Room1", true, false) as Button).text, "保存したVTR　1")
+	screen.call("_unhandled_input", _pad(JOY_BUTTON_RIGHT_SHOULDER))
+	assert_eq(screen.get("_room"), 1)
+	screen.call("_unhandled_input", _pad(JOY_BUTTON_X))
+	assert_not_null(screen.get("_confirm"))
+	assert_true(Tape.is_saved(path, _saved_folder), "確認前には消さない")
+	assert_eq(get_viewport().gui_get_focus_owner().name, "DeleteNo")
+	screen.find_child("DeleteNo", true, false).pressed.emit()
+	assert_null(screen.get("_confirm"))
+	assert_true(Tape.is_saved(path, _saved_folder))
+	screen.call("save_or_delete")
+	screen.call("_unhandled_input", _pad(JOY_BUTTON_B))
+	assert_null(screen.get("_confirm"))
+	assert_true(Tape.is_saved(path, _saved_folder))
+	screen.call("save_or_delete")
+	var yes: Button = screen.get("_confirm").find_child("DeleteYes", true, false)
+	yes.grab_focus()
+	screen.call("_unhandled_input", _pad(JOY_BUTTON_A))
+	assert_false(Tape.is_saved(path, _saved_folder))
+	assert_false(FileAccess.file_exists(Tape.summary_path(Tape.saved_path(path, _saved_folder))))
+	assert_true(FileAccess.file_exists(path), "最近のレースは残す")
+	assert_true(_guide_text(screen.find_child("Empty", true, false)).contains("最近のレースで X"))
+	assert_eq((screen.find_child("Room1", true, false) as Button).text, "保存したVTR　0")
+	screen.call("_unhandled_input", _key(KEY_COMMA))
+	assert_eq(screen.get("_room"), 0)
+	assert_false("★" in _guide_text(screen.find_child("List", true, false)))
+	screen.call("_unhandled_input", _key(KEY_PERIOD))
+	assert_eq(screen.get("_room"), 1)
+	screen.call("_unhandled_input", _pad(JOY_BUTTON_LEFT_SHOULDER))
+	assert_eq(screen.get("_room"), 0)
+
+func test_playback_remembers_room_and_selected_row() -> void:
+	for i in 3:
+		var path := _folder.path_join("%d-1.vtr" % i)
+		assert_false(_tape().save_file(path, _info(str(i))).has("error"))
+		assert_false(Tape.save_copy(path, _saved_folder).has("error"))
+	for room in VtrList.ROOMS.size():
+		var screen = partial_double(VtrList).new()
+		stub(screen, "_launch_replay").to_do_nothing()
+		screen.folder = _folder
+		screen.saved_folder = _saved_folder
+		add_child_autofree(screen)
+		screen.switch_room(room)
+		var buttons: Array = screen.get("_list").get_children()
+		buttons[1].grab_focus()
+		var path: String = screen.get("_selected")
+		buttons[1].pressed.emit()
+		assert_false(Session.replay_data.is_empty())
+		assert_eq(Session.replay_return_scene, VtrList.SCENE_PATH)
+		screen.free()
+		var returned := _vtr_screen()
+		assert_eq(returned.get("_room"), room)
+		assert_eq(returned.get("_selected"), path)
+		assert_eq(get_viewport().gui_get_focus_owner(), returned.get("_list").get_child(1))
+		returned.free()
+
+func test_detail_supports_old_summaries_and_shows_new_entries() -> void:
+	assert_false(_tape().save_file(_folder.path_join("1-1.vtr"), _info("古い見出し")).has("error"))
+	var info := _info("詳しい見出し")
+	info.entries = [{"trainer": "トレーナー", "pururin": "ぷるりん", "place": 1}]
+	assert_false(_tape().save_file(_folder.path_join("2-1.vtr"), info).has("error"))
+	var screen := _vtr_screen()
+	var details: Label = screen.get("_details")
+	assert_true(details.text.contains("トレーナー ／ ぷるりん ／ 1着"))
+	screen.get("_list").get_child(1).grab_focus()
+	assert_true(details.text.ends_with("—"))
+
+func test_result_save_waits_for_recording_then_copies_and_disables() -> void:
+	Session.select_distance(Session.DEFAULT_DISTANCE_M)
+	Session.select_full_field(Session.default_player_pururin_id())
+	var race := Scene.instantiate()
+	add_child_autofree(race)
+	race.set_process(false)
+	var button: Button = race.get("_save_vtr_button")
+	assert_true(button.visible)
+	assert_true(button.disabled)
+	assert_eq(button.text, "VTRを準備中")
+	var path := _folder.path_join("result-%d.vtr" % Time.get_ticks_usec())
+	race.set("_replay_path", path)
+	race.call("_save_last_vtr")
+	assert_false(Tape.is_saved(path))
+	var tape := _tape()
+	tape.data.frames.back().runners[0].finish_order = 1
+	race.set("_replay_tape", tape)
+	race.set("_replay_recording", true)
+	race.call("_save_replay")
+	assert_false(button.disabled)
+	assert_eq(button.text, "VTRを保存")
+	var info: Dictionary = race.call("_replay_summary")
+	assert_eq(info.entries[0].trainer, tape.data.header.entries[0].trainer_name)
+	assert_eq(info.entries[0].pururin, tape.data.header.entries[0].pururin.display_name)
+	assert_eq(info.entries[0].place, 1)
+	var panel: Control = race.get("_result_panel")
+	panel.show()
+	for i in 3:
+		await get_tree().process_frame
+	var watch: Button = race.get("_replay_button")
+	var retry: Button = race.get("_result_retry_button")
+	var back: Button = race.get("_result_return_button")
+	assert_eq(watch.find_valid_focus_neighbor(SIDE_RIGHT), button)
+	assert_eq(button.find_valid_focus_neighbor(SIDE_LEFT), watch)
+	assert_true(retry.find_valid_focus_neighbor(SIDE_TOP) in [watch, button])
+	assert_true(button.find_valid_focus_neighbor(SIDE_BOTTOM) in [retry, back])
+	assert_true(panel.get_global_rect().encloses(button.get_global_rect()))
+	button.grab_focus()
+	assert_true(preload("res://scripts/input/race_controller_input.gd").activate_focused_control(get_viewport()))
+	assert_true(Tape.is_saved(path))
+	assert_true(button.disabled)
+	assert_eq(button.text, "保存しました")
+	assert_false(Tape.delete_saved(path).has("error"))
+	# オンラインで記録するレースでも、保存完了後にボタンを使える。
+	race.set("_online_view", true)
+	assert_true(race.call("_records_replay"))
+	race.call("_save_replay")
+	assert_true(button.visible)
+	assert_false(button.disabled)
+	race.set("_online_view", false)
+
+func test_result_save_is_hidden_during_replay_even_at_results() -> void:
+	var race := _long_replay()
+	assert_false(race.get("_save_vtr_button").visible)
+	race.call("_seek_replay", race.get("_replay_tape").duration())
+	assert_false(race.get("_save_vtr_button").visible)
+
+
+func test_vtr_rooms_fit_the_menu_viewport() -> void:
+	var info := _info("長いレース名を表示するときも距離と着順は読める")
+	info.distance_m = Session.SUPPORTED_DISTANCE_M.back()
+	info.entries = []
+	for i in Session.SUPPORTED_DISTANCE_M.size():
+		info.entries.append({"trainer": "トレーナー名の長い表示", "pururin": "ぷるりんの長い名前", "place": i + 1})
+	for i in 10:
+		assert_false(_tape().save_file(_folder.path_join("%d-1.vtr" % i), info).has("error"))
+	var viewport := SubViewport.new()
+	viewport.size = Vector2i(1280, 720)
+	add_child_autofree(viewport)
+	var screen := ListScene.instantiate()
+	screen.set("folder", _folder)
+	screen.set("saved_folder", _saved_folder)
+	viewport.add_child(screen)
+	for i in 4:
+		await get_tree().process_frame
+	assert_eq(screen.size, Vector2(viewport.size))
+	var scroll: Control = screen.find_child("Scroll", true, false)
+	var details: Control = screen.get("_details")
+	assert_lte(scroll.get_global_rect().end.x, details.get_global_rect().position.x)
+	assert_lte(details.get_global_rect().end.x, float(viewport.size.x))
+	assert_lte(scroll.get_global_rect().end.y, screen.get_node("RoomGuide").position.y)
+	var row: Control = screen.get("_list").get_child(0)
+	for line: Control in row.get_child(0).get_children():
+		assert_lte(line.get_combined_minimum_size().x, row.size.x - 32.0, "行の各列が収まる")
+		assert_lte(line.get_global_rect().end.x, scroll.get_global_rect().end.x)
+	var title: Control = screen.get_node("TopBar/Title")
+	var hints: Control = screen.get("_hints")
+	assert_lte(title.get_global_rect().end.x, hints.get_global_rect().position.x)
+	var room0: Control = screen.find_child("Room0", true, false)
+	assert_lte(room0.get_global_rect().end.y, scroll.get_global_rect().position.y)
+	screen.call("_unhandled_input", _pad(JOY_BUTTON_X))
+	screen.call("switch_room", 1)
+	screen.call("save_or_delete")
+	for i in 3:
+		await get_tree().process_frame
+	var confirm: Control = screen.get("_confirm")
+	for button_name in ["DeleteYes", "DeleteNo"]:
+		var button: Control = confirm.find_child(button_name, true, false)
+		assert_true(Rect2(Vector2.ZERO, Vector2(viewport.size)).encloses(button.get_global_rect()))

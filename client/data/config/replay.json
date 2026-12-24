@@ -3,7 +3,7 @@
   "game_version": "2026.12.08",
   "sample_interval_s": 0.05,
   "after_result_s": 3.0,
-  "keep_max": 50,
+  "keep_max": 100,
   "seek_s": 5.0,
   "warmup_s": 2.0,
   "speeds": [
